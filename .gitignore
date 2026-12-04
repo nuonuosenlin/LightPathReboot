@@ -1,0 +1,9 @@
+/build/
+/out/
+/.vs/
+*.ppm
+*.user
+*.swp
+~$*
+/preview/*.png
+!/preview/mechanism-solved.png
