@@ -72,6 +72,8 @@ void lab::appendFilterRoom(Scene& scene, const Setup& setup)
     // The beam crosses the room from left to right so its segments are visible from the entry.
     constexpr float laneZ = -19.15f;
     constexpr float beamY = 1.44f;
+    constexpr float mirrorX = 1.37f;
+    constexpr float mirrorZ = laneZ - 1.41421356f * mirrorFaceOffset;
     constexpr float filterX = 3.12f;
     constexpr float plateX = 6.55f;
     box({3.20f, -0.12f, -19.265f}, {8.20f, 0.24f, 9.23f}, cladding, 0, true);
@@ -100,10 +102,21 @@ void lab::appendFilterRoom(Scene& scene, const Setup& setup)
         box({3.2f, 2.98f, z}, {7.90f, 0.18f, 0.12f}, metal);
     }
 
-    box({0.36f, 0.47f, laneZ}, {1.03f, 0.94f, 0.98f}, dark).bevel = true;
-    box({0.36f, 1.16f, laneZ}, {0.82f, 0.49f, 0.66f}, metal).bevel = true;
-    box({0.37f, beamY, laneZ}, {0.84f, 0.37f, 0.58f}, cladding).bevel = true;
-    box({0.81f, beamY, laneZ}, {0.07f, 0.23f, 0.27f}, white, 2.15f);
+    constexpr float sourceZ = -16.64f;
+    box({mirrorX, 0.47f, sourceZ}, {0.91f, 0.94f, 0.90f}, dark).bevel = true;
+    box({mirrorX, 1.16f, sourceZ}, {0.62f, 0.49f, 0.63f}, metal).bevel = true;
+    box({mirrorX, beamY, sourceZ}, {0.51f, 0.37f, 0.71f}, cladding).bevel = true;
+    box({mirrorX, beamY, sourceZ - 0.38f}, {0.25f, 0.23f, 0.055f}, white, 2.15f);
+
+    const auto mirrorPartsStart = scene.boxes.size();
+    box({mirrorX, 0.43f, mirrorZ}, {0.82f, 0.86f, 0.83f}, frame).bevel = true;
+    box({mirrorX, 0.89f, mirrorZ}, {0.45f, 0.16f, 0.46f}, metal);
+    box({mirrorX, 1.02f, mirrorZ}, {0.31f, 0.23f, 0.32f}, dark);
+    addMirrorHead(scene, {mirrorX, beamY, mirrorZ}, setup.filterMirrorYaw);
+    box({mirrorX, 0.73f, mirrorZ + 0.43f}, {0.43f, 0.105f, 0.034f}, cool, 1.28f);
+    for (auto i = mirrorPartsStart; i < scene.boxes.size(); ++i) {
+        scene.boxes[i].control = Control::FilterMirror;
+    }
 
     const auto filter = materialFor(setup.filterColor);
     const auto filterPartsStart = scene.boxes.size();
@@ -126,7 +139,7 @@ void lab::appendFilterRoom(Scene& scene, const Setup& setup)
     box({plateX - 0.12f, beamY, laneZ}, {0.045f, 0.26f, 0.34f}, dark).surface = Surface::Receiver;
     box({plateX - 0.12f, 2.02f, laneZ}, {0.05f, 0.085f, 0.52f}, amber, 1.42f);
 
-    const auto hit = traceBeam(scene, {0.85f, beamY, laneZ}, {1, 0, 0}, white);
+    const auto hit = traceBeam(scene, {mirrorX, beamY, sourceZ - 0.413f}, {0, 0, -1}, white);
     if (hit && hit->boxIndex == lens && hit->normal.x < -0.99f) {
         const BeamSegment& incoming = scene.beams.back();
         const vec3 color = incoming.color;

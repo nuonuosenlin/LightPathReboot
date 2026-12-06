@@ -8,6 +8,9 @@
 
 namespace {
 constexpr std::array<float, 4> mirrorAngles = {lab::solutionAngleDefault, -30.0f, lab::solutionAngleDegrees, -60.0f};
+constexpr std::array<float, 4> filterMirrorAngles = {
+    lab::filterMirrorDefaultDegrees, 125.0f, lab::filterMirrorSolutionDegrees, 145.0f,
+};
 }
 
 Laboratory::Laboratory()
@@ -18,9 +21,10 @@ Laboratory::Laboratory()
 void Laboratory::reset()
 {
     eye_ = {4.4f, lab::eyeHeight, 6.95f};
-    heading_ = glm::radians(-24.0f);
+    heading_ = glm::radians(24.0f);
     setup_ = {};
     mirrorStep_ = 0;
+    filterMirrorStep_ = 0;
     completed_ = false;
     refreshScene();
 }
@@ -29,6 +33,7 @@ void Laboratory::refreshScene()
 {
     setup_.player = PlayerPose{eye_, heading_};
     setup_.mirrorYaw = glm::radians(mirrorAngles[mirrorStep_]);
+    setup_.filterMirrorYaw = glm::radians(filterMirrorAngles[filterMirrorStep_]);
     scene_ = lab::makeScene(setup_);
     const bool firstUnlocked = reflectionUnlocked() || scene_.receiverActive;
     const bool finalUnlocked = filterUnlocked() || (firstUnlocked && scene_.filterReceiverActive);
@@ -99,6 +104,9 @@ bool Laboratory::interact(glm::vec3 direction)
     switch (aimedControl(direction)) {
     case Control::Mirror:
         mirrorStep_ = (mirrorStep_ + 1) % mirrorAngles.size();
+        break;
+    case Control::FilterMirror:
+        filterMirrorStep_ = (filterMirrorStep_ + 1) % filterMirrorAngles.size();
         break;
     case Control::Filter:
         setup_.filterColor = static_cast<FilterColor>((static_cast<int>(setup_.filterColor) + 1) % 3);

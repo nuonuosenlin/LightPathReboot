@@ -14,7 +14,7 @@ enum class Surface {
     Glass,
 };
 
-enum class Control { None, Mirror, Filter };
+enum class Control { None, Mirror, FilterMirror, Filter };
 enum class FilterColor { Clear, Blue, Amber };
 
 struct Box {
@@ -82,6 +82,7 @@ std::optional<RayHit> castRay(const std::vector<Box>& boxes, glm::vec3 origin,
                               std::optional<std::size_t> ignore = std::nullopt);
 std::optional<RayHit> traceBeam(Scene& scene, glm::vec3 origin, glm::vec3 direction, glm::vec3 color);
 bool playerOverlaps(const Box& box, glm::vec3 eye);
+glm::vec3 mirrorNormal(float yaw);
 
 namespace lab {
 inline constexpr float exitX = 3.20f;
@@ -90,6 +91,9 @@ inline constexpr float finalExitX = 5.35f;
 inline constexpr float finalExitZ = -23.70f;
 inline constexpr float solutionAngleDefault = -15.0f;
 inline constexpr float solutionAngleDegrees = -45.0f;
+inline constexpr float filterMirrorDefaultDegrees = 115.0f;
+inline constexpr float filterMirrorSolutionDegrees = 135.0f;
+inline constexpr float mirrorFaceOffset = 0.0735f;
 
 struct DoorState {
     float opening = 0.0f;
@@ -98,6 +102,7 @@ struct DoorState {
 
 struct Setup {
     float mirrorYaw = 0.0f;
+    float filterMirrorYaw = 0.0f;
     DoorState reflectionDoor;
     DoorState filterDoor;
     FilterColor filterColor = FilterColor::Clear;
@@ -106,6 +111,7 @@ struct Setup {
 };
 
 Box testBlocker();
+void addMirrorHead(Scene& scene, glm::vec3 center, float yaw);
 void addDoor(Scene& scene, float x, float z, const DoorState& door);
 void appendFilterRoom(Scene& scene, const Setup& setup);
 Scene makeScene(const Setup& setup);

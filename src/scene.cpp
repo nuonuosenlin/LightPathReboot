@@ -16,6 +16,29 @@ Box lab::testBlocker()
     return {{0.34f, 0.86f, -3.1f}, {1.08f, 1.72f, 0.42f}, {0.47f, 0.21f, 0.077f}};
 }
 
+glm::vec3 mirrorNormal(float yaw)
+{
+    return {-glm::cos(yaw), 0, glm::sin(yaw)};
+}
+
+void lab::addMirrorHead(Scene& scene, glm::vec3 center, float yaw)
+{
+    Box backing{center, {0.102f, 0.86f, 1.01f}, dark, yaw};
+    backing.bevel = true;
+    scene.boxes.push_back(backing);
+    constexpr float faceThickness = 0.027f;
+    Box mirror{center + mirrorNormal(yaw) * (mirrorFaceOffset - faceThickness * 0.5f),
+               {faceThickness, 0.65f, 0.78f}, metal, yaw};
+    mirror.surface = Surface::Mirror;
+    mirror.roughness = 0.10f;
+    mirror.metalness = 0.77f;
+    scene.boxes.push_back(mirror);
+    for (float offset : {-0.39f, 0.39f}) {
+        scene.boxes.push_back({center + glm::vec3(0, offset, 0),
+                               {0.13f, 0.048f, 0.93f}, ice, yaw, 0.95f});
+    }
+}
+
 void lab::addDoor(Scene& scene, float x, float z, const DoorState& door)
 {
     const glm::vec3 status = door.unlocked ? ice : amber;
@@ -112,16 +135,7 @@ Scene lab::makeScene(const Setup& setup)
     const auto mirrorBase = scene.boxes.size();
     pedestal(mirrorX, laneZ, ice);
     box({mirrorX, 0.94f, laneZ}, {0.42f, 0.39f, 0.42f}, dark);
-    const vec3 mirrorCenter{mirrorX, opticalY, laneZ};
-    const vec3 mirrorNormal{-glm::cos(mirrorYaw), 0, glm::sin(mirrorYaw)};
-    box(mirrorCenter, {0.102f, 0.86f, 1.01f}, dark, mirrorYaw).bevel = true;
-    Box& mirror = box(mirrorCenter + mirrorNormal * 0.060f, {0.027f, 0.65f, 0.78f}, metal, mirrorYaw);
-    mirror.surface = Surface::Mirror;
-    mirror.roughness = 0.19f;
-    mirror.metalness = 0.67f;
-    for (float offset : {-0.39f, 0.39f}) {
-        box({mirrorX, opticalY + offset, laneZ}, {0.13f, 0.048f, 0.93f}, ice, mirrorYaw, 0.95f);
-    }
+    addMirrorHead(scene, {mirrorX, opticalY, laneZ}, mirrorYaw);
     for (std::size_t i = mirrorBase; i < scene.boxes.size(); ++i) {
         scene.boxes[i].control = Control::Mirror;
     }

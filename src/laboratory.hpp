@@ -30,6 +30,7 @@ private:
     glm::vec3 eye_{};
     float heading_ = 0.0f;
     std::size_t mirrorStep_ = 0;
+    std::size_t filterMirrorStep_ = 0;
     bool completed_ = false;
 
     void refreshScene();

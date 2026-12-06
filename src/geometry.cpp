@@ -140,7 +140,7 @@ std::optional<RayHit> traceBeam(Scene& scene, glm::vec3 origin, glm::vec3 direct
             // The pane has visible thickness. Apply its transmission only at the entry face.
             skipGlass = hit->boxIndex;
         } else if (box.surface == Surface::Mirror && !reflected &&
-                   glm::dot(hit->normal, glm::vec3(-glm::cos(box.yaw), 0, glm::sin(box.yaw))) > 0.99f) {
+                   glm::dot(hit->normal, mirrorNormal(box.yaw)) > 0.99f) {
             direction = glm::reflect(direction, hit->normal);
             reflected = true;
         } else {

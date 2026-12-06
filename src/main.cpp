@@ -21,14 +21,18 @@ struct Capture {
     std::string path;
     Area view = Area::Reflection;
     FilterColor filter = FilterColor::Clear;
+    int mirrorCloseup = 0;
     bool solved = false;
     bool blocker = false;
     bool playerBlocks = false;
+    bool unaligned = false;
 };
 
 struct Camera {
     float yaw = -114.0f;
     float pitch = -3.0f;
+
+    float heading() const { return glm::radians(-yaw - 90.0f); }
 
     glm::vec3 forward() const
     {
@@ -53,7 +57,7 @@ struct Camera {
     }
 };
 
-void drawFrame(const Renderer& renderer, const Scene& scene, glm::vec3 eye,
+void drawFrame(Renderer& renderer, const Scene& scene, glm::vec3 eye,
                const Camera& camera, int width, int height)
 {
     const auto projection = glm::perspective(glm::radians(54.0f), float(width) / float(height), 0.06f, 50.0f);
@@ -128,8 +132,14 @@ std::string windowTitle(const Laboratory& game, Control control)
     } else if (game.area() == Area::Filter) {
         if (game.filterUnlocked()) {
             title += u8"最终出口已解锁，请穿过门洞";
+        } else if (control == Control::FilterMirror) {
+            title += u8"按 E 转镜，将白光引向滤片";
+        } else if (control == Control::Filter) {
+            title += u8"按 E 切换滤片";
+        } else if (game.scene().filterSpot) {
+            title += u8"光路已对准，走近滤片切换颜色";
         } else {
-            title += control == Control::Filter ? u8"按 E 切换滤片" : u8"走近并瞄准滤片或控制台";
+            title += u8"转动镜面，将白光引向滤片";
         }
         title += u8"   当前 ";
         title += filterLabel(game.filterColor());
@@ -166,10 +176,30 @@ void run(GLFWwindow* window, const Capture& capture)
             throw std::runtime_error("No framebuffer is available for capture");
         }
         lab::Setup setup;
-        const bool firstSolved = capture.solved || capture.view != Area::Reflection;
+        const bool firstSolved = capture.solved || capture.view != Area::Reflection || capture.mirrorCloseup != 0;
         setup.mirrorYaw = glm::radians(firstSolved ? lab::solutionAngleDegrees : lab::solutionAngleDefault);
+        setup.filterMirrorYaw = glm::radians(capture.unaligned ? lab::filterMirrorDefaultDegrees
+                                                              : lab::filterMirrorSolutionDegrees);
         setup.blockerPresent = capture.blocker;
         setup.filterColor = capture.filter;
+
+        glm::vec3 eye = game.eye();
+        if (capture.mirrorCloseup != 0) {
+            eye = capture.mirrorCloseup == 1
+                ? glm::vec3{-1.37f, lab::eyeHeight, -1.97f}
+                : glm::vec3{-1.90f, lab::eyeHeight, -1.20f};
+            const glm::vec3 toMirror = glm::vec3(0.40f, 1.44f, -0.30f) - eye;
+            camera.yaw = glm::degrees(glm::atan(toMirror.z, toMirror.x));
+            camera.pitch = glm::degrees(glm::asin(glm::normalize(toMirror).y));
+            setup.player = PlayerPose{eye, camera.heading()};
+        } else if (capture.view == Area::Observation) {
+            eye = {2.62f, lab::eyeHeight, -12.50f};
+            camera.yaw = -87.0f;
+        } else if (capture.view == Area::Filter) {
+            eye = {3.16f, 2.31f, -14.88f};
+            camera.yaw = -91.0f;
+            camera.pitch = -12.0f;
+        }
         if (capture.playerBlocks) {
             setup.player = PlayerPose{capture.view == Area::Reflection
                 ? glm::vec3{0.31f, lab::eyeHeight, -3.1f}
@@ -182,14 +212,6 @@ void run(GLFWwindow* window, const Capture& capture)
                 setup.filterDoor = {1.0f, true};
             }
             scene = lab::makeScene(setup);
-        }
-        glm::vec3 eye = game.eye();
-        if (capture.view == Area::Observation) {
-            eye = {2.62f, lab::eyeHeight, -12.50f};
-            camera.yaw = -87.0f;
-        } else if (capture.view == Area::Filter) {
-            eye = {3.76f, lab::eyeHeight, -15.15f};
-            camera.yaw = -92.0f;
         }
         drawFrame(renderer, scene, eye, camera, width, height);
         captureFrame(capture.path, width, height);
@@ -235,7 +257,7 @@ void run(GLFWwindow* window, const Capture& capture)
             lastY = y;
         }
         if (glfwGetWindowAttrib(window, GLFW_FOCUSED) == GLFW_TRUE) {
-            game.move(camera.movement(window, dt), glm::radians(camera.yaw + 90.0f));
+            game.move(camera.movement(window, dt), camera.heading());
         }
         if (pressed(window, GLFW_KEY_R, resetWasDown)) {
             camera = Camera{};
@@ -285,11 +307,18 @@ int main(int argc, char** argv)
             capture.blocker = true;
         } else if (argument == "--player-blocks") {
             capture.playerBlocks = true;
+        } else if (argument == "--unaligned") {
+            capture.unaligned = true;
         } else if (argument == "--view" && i + 1 < argc) {
             const std::string view = argv[++i];
+            capture.mirrorCloseup = 0;
             if (view == "corridor") capture.view = Area::Observation;
             else if (view == "filter") capture.view = Area::Filter;
             else if (view == "reflection") capture.view = Area::Reflection;
+            else if (view == "mirror" || view == "mirror-side") {
+                capture.view = Area::Reflection;
+                capture.mirrorCloseup = view == "mirror" ? 1 : 2;
+            }
             else {
                 std::cerr << "Unknown view: " << view << '\n';
                 return 1;
@@ -305,7 +334,8 @@ int main(int argc, char** argv)
             }
         } else {
             std::cerr << "Usage: LightPathReboot [--capture preview.ppm [--solved] [--blocked]"
-                         " [--view reflection|corridor|filter] [--filter clear|amber|blue] [--player-blocks]]\n";
+                         " [--view reflection|corridor|filter|mirror|mirror-side] [--filter clear|amber|blue]"
+                         " [--player-blocks] [--unaligned]]\n";
             return 1;
         }
     }

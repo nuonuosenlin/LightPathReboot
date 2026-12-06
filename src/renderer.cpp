@@ -41,6 +41,7 @@ layout (location = 1) in vec3 aNormal;
 uniform mat4 uModel;
 uniform mat3 uNormalMatrix;
 uniform mat4 uViewProjection;
+uniform vec4 uClipPlane;
 out vec3 vPosition;
 out vec3 vNormal;
 void main()
@@ -48,6 +49,7 @@ void main()
     vec4 world = uModel * vec4(aPosition, 1.0);
     vPosition = world.xyz;
     vNormal = uNormalMatrix * aNormal;
+    gl_ClipDistance[0] = dot(world, uClipPlane);
     gl_Position = uViewProjection * world;
 }
 )";
@@ -76,6 +78,9 @@ uniform float uSpotRange[3];
 uniform vec3 uBeamSpotCenter;
 uniform vec3 uBeamSpotNormal;
 uniform vec3 uBeamSpotColor;
+uniform sampler2D uMirrorTexture;
+uniform vec3 uMirrorNormal;
+uniform vec2 uViewportSize;
 
 vec3 evaluateLight(vec3 normal, vec3 viewDir, vec3 lightDir, vec3 color, float roughness)
 {
@@ -187,7 +192,12 @@ void main()
         float edge = pow(1.0 - abs(dot(normal, viewDir)), 4.0);
         opacity = min(opacity + 0.30 * edge, 0.8);
     }
-    fragColor = vec4(pow(mapped, vec3(1.0 / 2.2)), opacity);
+    vec3 displayColor = pow(mapped, vec3(1.0 / 2.2));
+    if (dot(normal, uMirrorNormal) > 0.999) {
+        vec3 reflected = texture(uMirrorTexture, gl_FragCoord.xy / uViewportSize).rgb;
+        displayColor = mix(displayColor, reflected, 0.94) * vec3(0.975, 0.991, 1.0);
+    }
+    fragColor = vec4(displayColor, opacity);
 }
 )";
 
@@ -196,6 +206,7 @@ uniform mat4 uViewProjection;
 uniform vec3 uStart;
 uniform vec3 uEnd;
 uniform vec3 uSide;
+uniform vec4 uClipPlane;
 out float vAcross;
 
 void main()
@@ -205,6 +216,7 @@ void main()
     vec2 corner = corners[gl_VertexID];
     vec3 world = mix(uStart, uEnd, corner.x) + uSide * corner.y;
     vAcross = corner.y;
+    gl_ClipDistance[0] = dot(vec4(world, 1.0), uClipPlane);
     gl_Position = uViewProjection * vec4(world, 1.0);
 }
 )";
@@ -372,10 +384,67 @@ glm::mat4 boxPose(const Box& box)
     return glm::rotate(translation, box.yaw, glm::vec3(0, 1, 0));
 }
 
+glm::vec4 mirrorPlane(const Box& mirror)
+{
+    const glm::vec3 normal = mirrorNormal(mirror.yaw);
+    const glm::vec3 front = mirror.center + normal * (mirror.size.x * 0.5f);
+    return {normal, -glm::dot(normal, front)};
+}
+
+glm::mat4 reflectionTransform(glm::vec4 plane)
+{
+    glm::mat4 transform(1.0f);
+    for (int column = 0; column < 4; ++column) {
+        for (int row = 0; row < 3; ++row) {
+            transform[column][row] -= 2.0f * plane[column] * plane[row];
+        }
+    }
+    return transform;
+}
+
+bool mirrorVisible(const Box& mirror, glm::vec4 plane, const glm::mat4& viewProjection, glm::vec3 eye)
+{
+    if (glm::dot(plane, glm::vec4(eye, 1)) <= 0.025f) {
+        return false;
+    }
+    const glm::vec3 normal(plane);
+    const auto center = mirror.center + normal * (mirror.size.x * 0.5f);
+    const glm::vec3 side(normal.z * mirror.size.z * 0.5f, 0, -normal.x * mirror.size.z * 0.5f);
+    const glm::vec3 up(0, mirror.size.y * 0.5f, 0);
+    const std::array<glm::vec4, 4> corners = {
+        viewProjection * glm::vec4(center + up + side, 1),
+        viewProjection * glm::vec4(center + up - side, 1),
+        viewProjection * glm::vec4(center - up + side, 1),
+        viewProjection * glm::vec4(center - up - side, 1),
+    };
+    for (int axis = 0; axis < 3; ++axis) {
+        for (float sign : {-1.0f, 1.0f}) {
+            if (std::all_of(corners.begin(), corners.end(), [&](glm::vec4 corner) {
+                return sign * corner[axis] > corner.w;
+            })) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 } // namespace
+
+struct Renderer::Lighting {
+    int spotCount = 0;
+    int lightCount = 0;
+    std::array<glm::mat4, maxSpots> matrices{};
+    std::array<glm::vec4, maxSpots> spotPositions{}, spotDirections{}, spotColors{};
+    std::array<float, maxSpots> spotRange{};
+    std::array<glm::vec4, 12> lightPositions{}, lightColors{};
+};
 
 Renderer::~Renderer()
 {
+    glDeleteTextures(static_cast<GLsizei>(reflectionTextures_.size()), reflectionTextures_.data());
+    glDeleteRenderbuffers(1, &reflectionDepth_);
+    glDeleteFramebuffers(1, &reflectionFramebuffer_);
     glDeleteTextures(1, &shadowMap_);
     glDeleteFramebuffers(1, &shadowFramebuffer_);
     glDeleteBuffers(1, &vertexBuffer_);
@@ -399,9 +468,11 @@ void Renderer::initialize()
                     boxUniform("uShadowMap"), boxUniform("uSpotCount"), boxUniform("uLightViewProjection[0]"),
                     boxUniform("uSpotPositions[0]"), boxUniform("uSpotDirections[0]"), boxUniform("uSpotColors[0]"),
                     boxUniform("uSpotRange[0]"),
-                    boxUniform("uBeamSpotCenter"), boxUniform("uBeamSpotNormal"), boxUniform("uBeamSpotColor")};
+                    boxUniform("uBeamSpotCenter"), boxUniform("uBeamSpotNormal"), boxUniform("uBeamSpotColor"),
+                    boxUniform("uClipPlane"), boxUniform("uMirrorTexture"), boxUniform("uMirrorNormal"),
+                    boxUniform("uViewportSize")};
     beamUniforms_ = {beamUniform("uViewProjection"), beamUniform("uStart"), beamUniform("uEnd"),
-                     beamUniform("uSide"), beamUniform("uColor")};
+                     beamUniform("uSide"), beamUniform("uColor"), beamUniform("uClipPlane")};
     shadowUniforms_ = {glGetUniformLocation(shadowProgram_, "uModel"),
                        glGetUniformLocation(shadowProgram_, "uLightViewProjection")};
 
@@ -448,6 +519,40 @@ void Renderer::initialize()
     if (status != GL_FRAMEBUFFER_COMPLETE) {
         throw std::runtime_error("Could not create the shadow map framebuffer: " + std::to_string(status));
     }
+    glGenFramebuffers(1, &reflectionFramebuffer_);
+    glGenRenderbuffers(1, &reflectionDepth_);
+    glGenTextures(static_cast<GLsizei>(reflectionTextures_.size()), reflectionTextures_.data());
+}
+
+void Renderer::resizeReflectionTargets(int width, int height)
+{
+    if (reflectionWidth_ == width && reflectionHeight_ == height) {
+        return;
+    }
+    glActiveTexture(GL_TEXTURE1);
+    for (GLuint texture : reflectionTextures_) {
+        glBindTexture(GL_TEXTURE_2D, texture);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    }
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glActiveTexture(GL_TEXTURE0);
+    glBindFramebuffer(GL_FRAMEBUFFER, reflectionFramebuffer_);
+    glBindRenderbuffer(GL_RENDERBUFFER, reflectionDepth_);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, width, height);
+    glBindRenderbuffer(GL_RENDERBUFFER, 0);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, reflectionDepth_);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, reflectionTextures_[0], 0);
+    const GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    if (status != GL_FRAMEBUFFER_COMPLETE) {
+        throw std::runtime_error("Could not create the mirror framebuffer: " + std::to_string(status));
+    }
+    reflectionWidth_ = width;
+    reflectionHeight_ = height;
 }
 
 void Renderer::drawShadowMap(const Scene& scene, const glm::mat4& lightViewProjection,
@@ -480,24 +585,64 @@ void Renderer::drawShadowMap(const Scene& scene, const glm::mat4& lightViewProje
 }
 
 void Renderer::draw(const Scene& scene, const glm::mat4& viewProjection,
-                    glm::vec3 eye, int width, int height) const
+                    glm::vec3 eye, int width, int height)
 {
-    std::array<glm::mat4, maxSpots> lightViewProjection{};
-    std::array<glm::vec4, maxSpots> spotPositions{}, spotDirections{}, spotColors{};
-    std::array<float, maxSpots> spotRange{};
-    const int spotCount = std::min(static_cast<int>(scene.spotLights.size()), maxSpots);
-    for (int i = 0; i < spotCount; ++i) {
+    Lighting lighting;
+    lighting.spotCount = std::min(static_cast<int>(scene.spotLights.size()), maxSpots);
+    for (int i = 0; i < lighting.spotCount; ++i) {
         const SpotLight& spot = scene.spotLights[i];
         const auto projection = glm::perspective(spot.outerAngle * 2.0f, 1.0f, 0.16f, spot.source.range);
         const auto view = glm::lookAt(spot.source.position, spot.target, glm::vec3(0, 1, 0));
-        lightViewProjection[i] = projection * view;
-        spotPositions[i] = {spot.source.position, spot.source.strength};
-        spotDirections[i] = {glm::normalize(spot.target - spot.source.position), glm::cos(spot.outerAngle)};
-        spotColors[i] = {spot.source.color, glm::cos(spot.innerAngle)};
-        spotRange[i] = spot.source.range;
-        drawShadowMap(scene, lightViewProjection[i], i);
+        lighting.matrices[i] = projection * view;
+        lighting.spotPositions[i] = {spot.source.position, spot.source.strength};
+        lighting.spotDirections[i] = {glm::normalize(spot.target - spot.source.position), glm::cos(spot.outerAngle)};
+        lighting.spotColors[i] = {spot.source.color, glm::cos(spot.innerAngle)};
+        lighting.spotRange[i] = spot.source.range;
+        drawShadowMap(scene, lighting.matrices[i], i);
+    }
+    lighting.lightCount = static_cast<int>(std::min(scene.lights.size(), lighting.lightPositions.size()));
+    for (int i = 0; i < lighting.lightCount; ++i) {
+        lighting.lightPositions[i] = {scene.lights[i].position, scene.lights[i].strength};
+        lighting.lightColors[i] = {scene.lights[i].color, scene.lights[i].range};
     }
 
+    MirrorFaces faces{};
+    std::size_t mirrorCount = 0;
+    for (const Box& box : scene.boxes) {
+        if (box.surface != Surface::Mirror || mirrorCount == faces.size()) {
+            continue;
+        }
+        const glm::vec4 plane = mirrorPlane(box);
+        if (!mirrorVisible(box, plane, viewProjection, eye)) {
+            continue;
+        }
+
+        resizeReflectionTargets(std::max(width * 3 / 4, 1), std::max(height * 3 / 4, 1));
+        glBindFramebuffer(GL_FRAMEBUFFER, reflectionFramebuffer_);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                               reflectionTextures_[mirrorCount], 0);
+
+        // A reflection reverses handedness, while the world-space clip plane removes the far side.
+        const glm::mat4 reflection = reflectionTransform(plane);
+        const auto reflectedEye = glm::vec3(reflection * glm::vec4(eye, 1));
+        const glm::vec4 clip = plane - glm::vec4(0, 0, 0, 0.002f);
+        drawView(scene, lighting, viewProjection * reflection, reflectedEye,
+                 reflectionWidth_, reflectionHeight_, {}, clip);
+        faces[mirrorCount++] = &box;
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    drawView(scene, lighting, viewProjection, eye, width, height, faces);
+}
+
+void Renderer::drawView(const Scene& scene, const Lighting& lighting, const glm::mat4& viewProjection,
+                         glm::vec3 eye, int width, int height, const MirrorFaces& mirrorFaces,
+                         std::optional<glm::vec4> clipPlane) const
+{
+    const glm::vec4 clip = clipPlane.value_or(glm::vec4(0));
+    if (clipPlane) {
+        glEnable(GL_CLIP_DISTANCE0);
+        glFrontFace(GL_CW);
+    }
     glViewport(0, 0, width, height);
     glClearColor(0.07f, 0.10f, 0.13f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
@@ -508,29 +653,25 @@ void Renderer::draw(const Scene& scene, const glm::mat4& viewProjection,
 
     glUniformMatrix4fv(boxUniforms_.viewProjection, 1, GL_FALSE, glm::value_ptr(viewProjection));
     glUniform3fv(boxUniforms_.eye, 1, glm::value_ptr(eye));
+    glUniform4fv(boxUniforms_.clipPlane, 1, glm::value_ptr(clip));
+    glUniform2f(boxUniforms_.viewportSize, static_cast<float>(width), static_cast<float>(height));
+    glUniform1i(boxUniforms_.mirrorTexture, 1);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D_ARRAY, shadowMap_);
     glUniform1i(boxUniforms_.shadowMap, 0);
-    glUniform1i(boxUniforms_.spotCount, spotCount);
-    glUniformMatrix4fv(boxUniforms_.lightViewProjection, spotCount, GL_FALSE, glm::value_ptr(lightViewProjection[0]));
-    glUniform4fv(boxUniforms_.spotPositions, spotCount, glm::value_ptr(spotPositions[0]));
-    glUniform4fv(boxUniforms_.spotDirections, spotCount, glm::value_ptr(spotDirections[0]));
-    glUniform4fv(boxUniforms_.spotColors, spotCount, glm::value_ptr(spotColors[0]));
-    glUniform1fv(boxUniforms_.spotRange, spotCount, spotRange.data());
+    glUniform1i(boxUniforms_.spotCount, lighting.spotCount);
+    glUniformMatrix4fv(boxUniforms_.lightViewProjection, lighting.spotCount, GL_FALSE, glm::value_ptr(lighting.matrices[0]));
+    glUniform4fv(boxUniforms_.spotPositions, lighting.spotCount, glm::value_ptr(lighting.spotPositions[0]));
+    glUniform4fv(boxUniforms_.spotDirections, lighting.spotCount, glm::value_ptr(lighting.spotDirections[0]));
+    glUniform4fv(boxUniforms_.spotColors, lighting.spotCount, glm::value_ptr(lighting.spotColors[0]));
+    glUniform1fv(boxUniforms_.spotRange, lighting.spotCount, lighting.spotRange.data());
     const BeamSpot spot = scene.filterSpot.value_or(BeamSpot{glm::vec3(0), glm::vec3(0), glm::vec3(0)});
     glUniform3fv(boxUniforms_.beamSpotCenter, 1, glm::value_ptr(spot.center));
     glUniform3fv(boxUniforms_.beamSpotNormal, 1, glm::value_ptr(spot.normal));
     glUniform3fv(boxUniforms_.beamSpotColor, 1, glm::value_ptr(spot.color));
-    std::array<glm::vec4, 12> lightPositions{};
-    std::array<glm::vec4, 12> lightColors{};
-    const auto lightCount = std::min(scene.lights.size(), lightPositions.size());
-    for (std::size_t i = 0; i < lightCount; ++i) {
-        lightPositions[i] = {scene.lights[i].position, scene.lights[i].strength};
-        lightColors[i] = {scene.lights[i].color, scene.lights[i].range};
-    }
-    glUniform1i(boxUniforms_.lightCount, static_cast<GLint>(lightCount));
-    glUniform4fv(boxUniforms_.lightPositions, static_cast<GLsizei>(lightCount), glm::value_ptr(lightPositions[0]));
-    glUniform4fv(boxUniforms_.lightColors, static_cast<GLsizei>(lightCount), glm::value_ptr(lightColors[0]));
+    glUniform1i(boxUniforms_.lightCount, lighting.lightCount);
+    glUniform4fv(boxUniforms_.lightPositions, lighting.lightCount, glm::value_ptr(lighting.lightPositions[0]));
+    glUniform4fv(boxUniforms_.lightColors, lighting.lightCount, glm::value_ptr(lighting.lightColors[0]));
     auto drawMesh = [&](const Box& box, const glm::mat4& rotation, int first, int count) {
         const auto model = glm::scale(rotation, box.size);
         // The inverse transpose of R*S equals R*inverse(S) for this box transform.
@@ -543,6 +684,17 @@ void Renderer::draw(const Scene& scene, const glm::mat4& viewProjection,
         glUniform1f(boxUniforms_.opacity, box.opacity);
         glUniform1f(boxUniforms_.roughness, box.roughness);
         glUniform1f(boxUniforms_.metalness, box.metalness);
+        glm::vec3 mirrorFacing(0.0f);
+        if (box.surface == Surface::Mirror) {
+            const auto found = std::find(mirrorFaces.begin(), mirrorFaces.end(), &box);
+            if (found != mirrorFaces.end()) {
+                mirrorFacing = mirrorNormal(box.yaw);
+                glActiveTexture(GL_TEXTURE1);
+                glBindTexture(GL_TEXTURE_2D, reflectionTextures_[found - mirrorFaces.begin()]);
+                glActiveTexture(GL_TEXTURE0);
+            }
+        }
+        glUniform3fv(boxUniforms_.mirrorNormal, 1, glm::value_ptr(mirrorFacing));
         glDrawArrays(GL_TRIANGLES, first, count);
     };
     auto drawBox = [&](const Box& box) {
@@ -557,7 +709,7 @@ void Renderer::draw(const Scene& scene, const glm::mat4& viewProjection,
             drawBox(box);
         }
     }
-    const bool firstPerson = scene.player && glm::distance(scene.player->eye, eye) < 0.30f;
+    const bool firstPerson = !clipPlane && scene.player && glm::distance(scene.player->eye, eye) < 0.30f;
     drawPlayerParts(scene, [&](const glm::mat4& pose, const PlayerPart& part) {
         if (!firstPerson || part.lowerBody) {
             Box suit{{}, part.size, part.color};
@@ -573,6 +725,7 @@ void Renderer::draw(const Scene& scene, const glm::mat4& viewProjection,
     glDepthMask(GL_FALSE);
     glUseProgram(beamProgram_);
     glUniformMatrix4fv(beamUniforms_.viewProjection, 1, GL_FALSE, glm::value_ptr(viewProjection));
+    glUniform4fv(beamUniforms_.clipPlane, 1, glm::value_ptr(clip));
     for (const BeamSegment& beam : scene.beams) {
         const glm::vec3 direction = beam.end - beam.start;
         if (glm::dot(direction, direction) < 0.000001f) {
@@ -606,7 +759,12 @@ void Renderer::draw(const Scene& scene, const glm::mat4& viewProjection,
         drawBox(*pane);
     }
     glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glActiveTexture(GL_TEXTURE0);
     glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);
+    glDisable(GL_CLIP_DISTANCE0);
+    glFrontFace(GL_CCW);
     glBindVertexArray(0);
 }
