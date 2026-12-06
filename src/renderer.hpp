@@ -23,11 +23,14 @@ private:
     unsigned int vertexBuffer_ = 0;
     unsigned int shadowFramebuffer_ = 0;
     unsigned int shadowMap_ = 0;
+    int bevelVertexCount_ = 0;
+    int sphereVertexCount_ = 0;
 
     struct BoxUniforms {
-        int model, normalMatrix, viewProjection, eye, color, emission, tiled;
+        int model, normalMatrix, viewProjection, eye, color, emission, tiled, opacity, roughness, metalness;
         int lightCount, lightPositions, lightColors;
-        int shadowMap, lightViewProjection, keyPosition, keyDirection, keyColor, keyCone;
+        int shadowMap, spotCount, lightViewProjection, spotPositions, spotDirections, spotColors, spotRange;
+        int beamSpotCenter, beamSpotNormal, beamSpotColor;
     };
     struct BeamUniforms {
         int viewProjection, start, end, side, color;
@@ -39,5 +42,5 @@ private:
     BeamUniforms beamUniforms_{};
     ShadowUniforms shadowUniforms_{};
 
-    void drawShadowMap(const Scene& scene, const glm::mat4& lightViewProjection) const;
+    void drawShadowMap(const Scene& scene, const glm::mat4& lightViewProjection, int layer) const;
 };

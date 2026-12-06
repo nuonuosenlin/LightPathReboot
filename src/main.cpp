@@ -17,6 +17,15 @@ namespace {
 
 constexpr glm::vec3 up{0, 1, 0};
 
+struct Capture {
+    std::string path;
+    Area view = Area::Reflection;
+    FilterColor filter = FilterColor::Clear;
+    bool solved = false;
+    bool blocker = false;
+    bool playerBlocks = false;
+};
+
 struct Camera {
     float yaw = -114.0f;
     float pitch = -3.0f;
@@ -102,15 +111,35 @@ bool pressed(GLFWwindow* window, int key, bool& wasDown)
     return justPressed;
 }
 
-std::string windowTitle(const Laboratory& game, bool canRotate)
+const char* filterLabel(FilterColor color)
+{
+    switch (color) {
+    case FilterColor::Amber: return u8"琥珀色";
+    case FilterColor::Blue: return u8"蓝色";
+    default: return u8"透明";
+    }
+}
+
+std::string windowTitle(const Laboratory& game, Control control)
 {
     std::string title = u8"光路重启 — ";
     if (game.completed()) {
-        title += u8"第一关完成";
-    } else if (canRotate) {
+        title += u8"两关通关";
+    } else if (game.area() == Area::Filter) {
+        if (game.filterUnlocked()) {
+            title += u8"最终出口已解锁，请穿过门洞";
+        } else {
+            title += control == Control::Filter ? u8"按 E 切换滤片" : u8"走近并瞄准滤片或控制台";
+        }
+        title += u8"   当前 ";
+        title += filterLabel(game.filterColor());
+        title += u8" / 目标 琥珀色";
+    } else if (game.area() == Area::Observation) {
+        title += u8"观察走廊   从左侧窗户观察滤色实验室，沿右侧入口前进";
+    } else if (control == Control::Mirror) {
         title += u8"按 E 转动镜面";
-    } else if (game.exitUnlocked()) {
-        title += u8"出口已解锁，请穿过出口";
+    } else if (game.reflectionUnlocked()) {
+        title += u8"反射关出口已解锁，请进入观察走廊";
     } else {
         title += u8"走近并瞄准镜台，让光束照到接收器";
     }
@@ -121,7 +150,7 @@ std::string windowTitle(const Laboratory& game, bool canRotate)
     return title;
 }
 
-void run(GLFWwindow* window, const std::string& capturePath, bool captureSolved, bool captureBlocked)
+void run(GLFWwindow* window, const Capture& capture)
 {
     Renderer renderer;
     renderer.initialize();
@@ -129,22 +158,41 @@ void run(GLFWwindow* window, const std::string& capturePath, bool captureSolved,
     Laboratory game;
     glEnable(GL_MULTISAMPLE);
 
-    if (!capturePath.empty()) {
+    if (!capture.path.empty()) {
         int width = 0;
         int height = 0;
         glfwGetFramebufferSize(window, &width, &height);
         if (width <= 0 || height <= 0) {
             throw std::runtime_error("No framebuffer is available for capture");
         }
-        if (captureSolved || captureBlocked) {
-            const bool open = captureSolved && !captureBlocked;
-            const float yaw = glm::radians(captureSolved ? lab::solutionAngleDegrees : -15.0f);
-            const Scene preview = lab::makeScene(yaw, open ? 1.0f : 0.0f, open, captureBlocked);
-            drawFrame(renderer, preview, game.eye(), camera, width, height);
-        } else {
-            drawFrame(renderer, game.scene(), game.eye(), camera, width, height);
+        lab::Setup setup;
+        const bool firstSolved = capture.solved || capture.view != Area::Reflection;
+        setup.mirrorYaw = glm::radians(firstSolved ? lab::solutionAngleDegrees : lab::solutionAngleDefault);
+        setup.blockerPresent = capture.blocker;
+        setup.filterColor = capture.filter;
+        if (capture.playerBlocks) {
+            setup.player = PlayerPose{capture.view == Area::Reflection
+                ? glm::vec3{0.31f, lab::eyeHeight, -3.1f}
+                : glm::vec3{4.72f, lab::eyeHeight, -19.15f}, glm::radians(15.0f)};
         }
-        captureFrame(capturePath, width, height);
+        Scene scene = lab::makeScene(setup);
+        if (scene.receiverActive) {
+            setup.reflectionDoor = {1.0f, true};
+            if (scene.filterReceiverActive) {
+                setup.filterDoor = {1.0f, true};
+            }
+            scene = lab::makeScene(setup);
+        }
+        glm::vec3 eye = game.eye();
+        if (capture.view == Area::Observation) {
+            eye = {2.62f, lab::eyeHeight, -12.50f};
+            camera.yaw = -87.0f;
+        } else if (capture.view == Area::Filter) {
+            eye = {3.76f, lab::eyeHeight, -15.15f};
+            camera.yaw = -92.0f;
+        }
+        drawFrame(renderer, scene, eye, camera, width, height);
+        captureFrame(capture.path, width, height);
         if (GLenum error = glGetError(); error != GL_NO_ERROR) {
             throw std::runtime_error("OpenGL error during capture: " + std::to_string(error));
         }
@@ -187,21 +235,21 @@ void run(GLFWwindow* window, const std::string& capturePath, bool captureSolved,
             lastY = y;
         }
         if (glfwGetWindowAttrib(window, GLFW_FOCUSED) == GLFW_TRUE) {
-            game.move(camera.movement(window, dt));
+            game.move(camera.movement(window, dt), glm::radians(camera.yaw + 90.0f));
         }
         if (pressed(window, GLFW_KEY_R, resetWasDown)) {
             camera = Camera{};
             game.reset();
         }
         if (pressed(window, GLFW_KEY_E, rotateWasDown)) {
-            game.rotateMirror(camera.forward());
+            game.interact(camera.forward());
         }
         if (pressed(window, GLFW_KEY_F2, blockerWasDown)) {
             game.toggleBlocker();
         }
-        game.updateDoor(dt);
-        const bool canRotate = game.canRotateMirror(camera.forward());
-        std::string title = windowTitle(game, canRotate);
+        game.updateDoors(dt);
+        const Control control = game.aimedControl(camera.forward());
+        std::string title = windowTitle(game, control);
         if (title != lastTitle) {
             glfwSetWindowTitle(window, title.c_str());
             lastTitle = title;
@@ -212,7 +260,7 @@ void run(GLFWwindow* window, const std::string& capturePath, bool captureSolved,
         glfwGetFramebufferSize(window, &width, &height);
         if (width > 0 && height > 0) {
             drawFrame(renderer, game.scene(), game.eye(), camera, width, height);
-            drawCrosshair(width, height, canRotate);
+            drawCrosshair(width, height, control != Control::None);
             glfwSwapBuffers(window);
         } else {
             glfwWaitEvents();
@@ -224,21 +272,40 @@ void run(GLFWwindow* window, const std::string& capturePath, bool captureSolved,
 
 int main(int argc, char** argv)
 {
-    std::string capturePath;
-    bool captureSolved = false;
-    bool captureBlocked = false;
+    Capture capture;
     for (int i = 1; i < argc; ++i) {
         std::string argument = argv[i];
         if (argument == "--capture" && i + 1 < argc) {
-            capturePath = argv[++i];
+            capture.path = argv[++i];
         } else if (argument == "--solved") {
-            captureSolved = true;
+            capture.solved = true;
         } else if (argument == "--standby") {
-            captureSolved = false;
+            capture.solved = false;
         } else if (argument == "--blocked") {
-            captureBlocked = true;
+            capture.blocker = true;
+        } else if (argument == "--player-blocks") {
+            capture.playerBlocks = true;
+        } else if (argument == "--view" && i + 1 < argc) {
+            const std::string view = argv[++i];
+            if (view == "corridor") capture.view = Area::Observation;
+            else if (view == "filter") capture.view = Area::Filter;
+            else if (view == "reflection") capture.view = Area::Reflection;
+            else {
+                std::cerr << "Unknown view: " << view << '\n';
+                return 1;
+            }
+        } else if (argument == "--filter" && i + 1 < argc) {
+            const std::string color = argv[++i];
+            if (color == "amber") capture.filter = FilterColor::Amber;
+            else if (color == "blue") capture.filter = FilterColor::Blue;
+            else if (color == "clear") capture.filter = FilterColor::Clear;
+            else {
+                std::cerr << "Unknown filter color: " << color << '\n';
+                return 1;
+            }
         } else {
-            std::cerr << "Usage: LightPathReboot [--capture preview.ppm [--solved] [--blocked]]\n";
+            std::cerr << "Usage: LightPathReboot [--capture preview.ppm [--solved] [--blocked]"
+                         " [--view reflection|corridor|filter] [--filter clear|amber|blue] [--player-blocks]]\n";
             return 1;
         }
     }
@@ -256,7 +323,7 @@ int main(int argc, char** argv)
     glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GLFW_TRUE);
 #endif
     glfwWindowHint(GLFW_SAMPLES, 4);
-    glfwWindowHint(GLFW_VISIBLE, capturePath.empty() ? GLFW_TRUE : GLFW_FALSE);
+    glfwWindowHint(GLFW_VISIBLE, capture.path.empty() ? GLFW_TRUE : GLFW_FALSE);
     GLFWwindow* window = glfwCreateWindow(1280, 720, u8"光路重启", nullptr, nullptr);
     if (!window) {
         glfwTerminate();
@@ -268,8 +335,8 @@ int main(int argc, char** argv)
         if (!gladLoadGL(glfwGetProcAddress) || !GLAD_GL_VERSION_3_3) {
             throw std::runtime_error("OpenGL 3.3 Core could not be loaded");
         }
-        glfwSwapInterval(capturePath.empty() ? 1 : 0);
-        run(window, capturePath, captureSolved, captureBlocked);
+        glfwSwapInterval(capture.path.empty() ? 1 : 0);
+        run(window, capture);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         result = 1;

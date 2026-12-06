@@ -9,6 +9,7 @@ set(GLFW_INSTALL OFF CACHE BOOL "")
 add_subdirectory(vendor/glfw EXCLUDE_FROM_ALL)
 
 add_executable(LightPathReboot
+    src/filter_room.cpp
     src/geometry.cpp
     src/laboratory.cpp
     src/main.cpp

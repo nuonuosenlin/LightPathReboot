@@ -2,30 +2,34 @@
 
 #include "scene.hpp"
 
+enum class Area { Reflection, Observation, Filter };
+
 class Laboratory {
 public:
     Laboratory();
 
     const Scene& scene() const { return scene_; }
     glm::vec3 eye() const { return eye_; }
-    bool exitUnlocked() const { return exitUnlocked_; }
+    bool reflectionUnlocked() const { return setup_.reflectionDoor.unlocked; }
+    bool filterUnlocked() const { return setup_.filterDoor.unlocked; }
     bool completed() const { return completed_; }
-    bool blockerPresent() const { return blockerPresent_; }
+    bool blockerPresent() const { return setup_.blockerPresent; }
+    FilterColor filterColor() const { return setup_.filterColor; }
+    Area area() const;
 
     void reset();
-    void move(glm::vec3 displacement);
-    bool canRotateMirror(glm::vec3 direction) const;
-    bool rotateMirror(glm::vec3 direction);
+    void move(glm::vec3 displacement, float heading = 0.0f);
+    Control aimedControl(glm::vec3 direction) const;
+    bool interact(glm::vec3 direction);
     void toggleBlocker();
-    void updateDoor(float seconds);
+    void updateDoors(float seconds);
 
 private:
     Scene scene_;
+    lab::Setup setup_;
     glm::vec3 eye_{};
+    float heading_ = 0.0f;
     std::size_t mirrorStep_ = 0;
-    float doorOpening_ = 0.0f;
-    bool blockerPresent_ = false;
-    bool exitUnlocked_ = false;
     bool completed_ = false;
 
     void refreshScene();

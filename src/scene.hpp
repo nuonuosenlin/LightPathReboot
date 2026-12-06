@@ -1,5 +1,7 @@
 #pragma once
 
+#include "player.hpp"
+
 #include <glm/vec3.hpp>
 #include <cstddef>
 #include <optional>
@@ -9,7 +11,11 @@ enum class Surface {
     Opaque,
     Mirror,
     Receiver,
+    Glass,
 };
+
+enum class Control { None, Mirror, Filter };
+enum class FilterColor { Clear, Blue, Amber };
 
 struct Box {
     glm::vec3 center;
@@ -19,8 +25,13 @@ struct Box {
     float emission = 0.0f;
     bool tiled = false;
     Surface surface = Surface::Opaque;
-    bool mirrorControl = false;
+    Control control = Control::None;
     bool blocksMovement = true;
+    float opacity = 1.0f;
+    glm::vec3 transmission{1.0f};
+    bool bevel = false;
+    float roughness = 0.62f;
+    float metalness = 0.0f;
 };
 
 struct BeamSegment {
@@ -33,6 +44,7 @@ struct PointLight {
     glm::vec3 position;
     glm::vec3 color;
     float strength;
+    float range = 5.0f;
 };
 
 struct SpotLight {
@@ -42,12 +54,21 @@ struct SpotLight {
     float outerAngle;
 };
 
+struct BeamSpot {
+    glm::vec3 center;
+    glm::vec3 normal;
+    glm::vec3 color;
+};
+
 struct Scene {
     std::vector<Box> boxes;
     std::vector<BeamSegment> beams;
     std::vector<PointLight> lights;
-    SpotLight keyLight;
+    std::vector<SpotLight> spotLights;
+    std::optional<PlayerPose> player;
+    std::optional<BeamSpot> filterSpot;
     bool receiverActive = false;
+    bool filterReceiverActive = false;
 };
 
 struct RayHit {
@@ -57,14 +78,35 @@ struct RayHit {
 };
 
 std::optional<RayHit> castRay(const std::vector<Box>& boxes, glm::vec3 origin,
-                              glm::vec3 direction, float maxDistance);
+                              glm::vec3 direction, float maxDistance,
+                              std::optional<std::size_t> ignore = std::nullopt);
+std::optional<RayHit> traceBeam(Scene& scene, glm::vec3 origin, glm::vec3 direction, glm::vec3 color);
 bool playerOverlaps(const Box& box, glm::vec3 eye);
 
 namespace lab {
-inline constexpr float eyeHeight = 1.62f;
 inline constexpr float exitX = 3.20f;
+inline constexpr float filterEntranceZ = -14.65f;
+inline constexpr float finalExitX = 5.35f;
+inline constexpr float finalExitZ = -23.70f;
+inline constexpr float solutionAngleDefault = -15.0f;
 inline constexpr float solutionAngleDegrees = -45.0f;
 
+struct DoorState {
+    float opening = 0.0f;
+    bool unlocked = false;
+};
+
+struct Setup {
+    float mirrorYaw = 0.0f;
+    DoorState reflectionDoor;
+    DoorState filterDoor;
+    FilterColor filterColor = FilterColor::Clear;
+    bool blockerPresent = false;
+    std::optional<PlayerPose> player;
+};
+
 Box testBlocker();
-Scene makeScene(float mirrorYaw, float doorOpening, bool exitUnlocked, bool blockerPresent);
+void addDoor(Scene& scene, float x, float z, const DoorState& door);
+void appendFilterRoom(Scene& scene, const Setup& setup);
+Scene makeScene(const Setup& setup);
 } // namespace lab

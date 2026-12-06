@@ -7,7 +7,7 @@
 #include <cmath>
 
 namespace {
-constexpr std::array<float, 4> mirrorAngles = {-15.0f, -30.0f, lab::solutionAngleDegrees, -60.0f};
+constexpr std::array<float, 4> mirrorAngles = {lab::solutionAngleDefault, -30.0f, lab::solutionAngleDegrees, -60.0f};
 }
 
 Laboratory::Laboratory()
@@ -18,22 +18,33 @@ Laboratory::Laboratory()
 void Laboratory::reset()
 {
     eye_ = {4.4f, lab::eyeHeight, 6.95f};
+    heading_ = glm::radians(-24.0f);
+    setup_ = {};
     mirrorStep_ = 0;
-    doorOpening_ = 0.0f;
-    blockerPresent_ = false;
-    exitUnlocked_ = false;
     completed_ = false;
     refreshScene();
 }
 
 void Laboratory::refreshScene()
 {
-    const float yaw = glm::radians(mirrorAngles[mirrorStep_]);
-    scene_ = lab::makeScene(yaw, doorOpening_, exitUnlocked_, blockerPresent_);
-    if (scene_.receiverActive && !exitUnlocked_) {
-        exitUnlocked_ = true;
-        scene_ = lab::makeScene(yaw, doorOpening_, exitUnlocked_, blockerPresent_);
+    setup_.player = PlayerPose{eye_, heading_};
+    setup_.mirrorYaw = glm::radians(mirrorAngles[mirrorStep_]);
+    scene_ = lab::makeScene(setup_);
+    const bool firstUnlocked = reflectionUnlocked() || scene_.receiverActive;
+    const bool finalUnlocked = filterUnlocked() || (firstUnlocked && scene_.filterReceiverActive);
+    if (firstUnlocked != reflectionUnlocked() || finalUnlocked != filterUnlocked()) {
+        setup_.reflectionDoor.unlocked = firstUnlocked;
+        setup_.filterDoor.unlocked = finalUnlocked;
+        scene_ = lab::makeScene(setup_);
     }
+}
+
+Area Laboratory::area() const
+{
+    if (eye_.z < lab::filterEntranceZ) {
+        return Area::Filter;
+    }
+    return eye_.z < -8.36f ? Area::Observation : Area::Reflection;
 }
 
 bool Laboratory::canStandAt(glm::vec3 eye) const
@@ -42,14 +53,20 @@ bool Laboratory::canStandAt(glm::vec3 eye) const
                         [eye](const Box& box) { return playerOverlaps(box, eye); });
 }
 
-void Laboratory::move(glm::vec3 displacement)
+void Laboratory::move(glm::vec3 displacement, float heading)
 {
     displacement.y = 0.0f;
     const float length = glm::length(displacement);
+    const bool rotated = heading_ != heading;
+    heading_ = heading;
     if (length == 0.0f) {
+        if (rotated) {
+            refreshScene();
+        }
         return;
     }
     // Short steps keep thin walls solid, and resolving each axis lets the player slide along them.
+    const glm::vec3 previousEye = eye_;
     const int steps = static_cast<int>(std::ceil(length / 0.12f));
     const glm::vec3 step = displacement / static_cast<float>(steps);
     for (int i = 0; i < steps; ++i) {
@@ -62,40 +79,55 @@ void Laboratory::move(glm::vec3 displacement)
             eye_ = nextZ;
         }
     }
-    if (exitUnlocked_ && eye_.z < -9.1f && std::abs(eye_.x - lab::exitX) < 1.36f) {
+    if (eye_ != previousEye || rotated) {
+        refreshScene();
+    }
+    if (filterUnlocked() && eye_.z < lab::finalExitZ - 1.0f && std::abs(eye_.x - lab::finalExitX) < 1.36f) {
         completed_ = true;
     }
 }
 
-bool Laboratory::canRotateMirror(glm::vec3 direction) const
+Control Laboratory::aimedControl(glm::vec3 direction) const
 {
     constexpr float reach = 2.6f;
     const auto hit = castRay(scene_.boxes, eye_, direction, reach);
-    return hit && scene_.boxes[hit->boxIndex].mirrorControl;
+    return hit ? scene_.boxes[hit->boxIndex].control : Control::None;
 }
 
-bool Laboratory::rotateMirror(glm::vec3 direction)
+bool Laboratory::interact(glm::vec3 direction)
 {
-    if (!canRotateMirror(direction)) {
+    switch (aimedControl(direction)) {
+    case Control::Mirror:
+        mirrorStep_ = (mirrorStep_ + 1) % mirrorAngles.size();
+        break;
+    case Control::Filter:
+        setup_.filterColor = static_cast<FilterColor>((static_cast<int>(setup_.filterColor) + 1) % 3);
+        break;
+    case Control::None:
         return false;
     }
-    mirrorStep_ = (mirrorStep_ + 1) % mirrorAngles.size();
     refreshScene();
     return true;
 }
 
 void Laboratory::toggleBlocker()
 {
-    if (blockerPresent_ || !playerOverlaps(lab::testBlocker(), eye_)) {
-        blockerPresent_ = !blockerPresent_;
+    if (blockerPresent() || !playerOverlaps(lab::testBlocker(), eye_)) {
+        setup_.blockerPresent = !blockerPresent();
         refreshScene();
     }
 }
 
-void Laboratory::updateDoor(float seconds)
+void Laboratory::updateDoors(float seconds)
 {
-    if (exitUnlocked_ && doorOpening_ < 1.0f) {
-        doorOpening_ = std::min(doorOpening_ + seconds * 1.6f, 1.0f);
+    bool changed = false;
+    for (auto* door : {&setup_.reflectionDoor, &setup_.filterDoor}) {
+        if (door->unlocked && door->opening < 1.0f) {
+            door->opening = std::min(door->opening + seconds * 1.6f, 1.0f);
+            changed = true;
+        }
+    }
+    if (changed) {
         refreshScene();
     }
 }
