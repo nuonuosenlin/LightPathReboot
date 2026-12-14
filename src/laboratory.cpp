@@ -21,7 +21,7 @@ Laboratory::Laboratory()
 void Laboratory::reset()
 {
     eye_ = {4.4f, lab::eyeHeight, 6.95f};
-    heading_ = glm::radians(24.0f);
+    heading_ = glm::radians(41.0f);
     setup_ = {};
     mirrorStep_ = 0;
     filterMirrorStep_ = 0;

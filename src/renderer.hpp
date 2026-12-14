@@ -15,13 +15,17 @@ public:
 
     void initialize();
     void draw(const Scene& scene, const glm::mat4& viewProjection,
-              glm::vec3 eye, int width, int height);
+              glm::vec3 eye, int width, int height, float time = 0);
 
 private:
     static constexpr std::size_t mirrorTargetCount = 2;
     using MirrorFaces = std::array<const Box*, mirrorTargetCount>;
     struct Lighting;
 
+    unsigned int sky_ = 0, dust_ = 0, finish_ = 0;
+    unsigned int hdrFbo_ = 0, hdr_ = 0, depth_ = 0;
+    int hdrWidth_ = 0, hdrHeight_ = 0;
+    void resizeHDR(int width, int height);
     unsigned int boxProgram_ = 0;
     unsigned int beamProgram_ = 0;
     unsigned int shadowProgram_ = 0;
@@ -31,7 +35,7 @@ private:
     unsigned int shadowMap_ = 0;
     unsigned int reflectionFramebuffer_ = 0;
     unsigned int reflectionDepth_ = 0;
-    std::array<unsigned int, mirrorTargetCount> reflectionTextures_{};
+    std::array<unsigned int, mirrorTargetCount + 2> reflectionTextures_{};
     int reflectionWidth_ = 0;
     int reflectionHeight_ = 0;
     int bevelVertexCount_ = 0;

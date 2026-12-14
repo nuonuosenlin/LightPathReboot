@@ -22,6 +22,7 @@ struct Capture {
     Area view = Area::Reflection;
     FilterColor filter = FilterColor::Clear;
     int mirrorCloseup = 0;
+    bool windowView = false;
     bool solved = false;
     bool blocker = false;
     bool playerBlocks = false;
@@ -29,7 +30,7 @@ struct Capture {
 };
 
 struct Camera {
-    float yaw = -114.0f;
+    float yaw = -131.0f;
     float pitch = -3.0f;
 
     float heading() const { return glm::radians(-yaw - 90.0f); }
@@ -58,11 +59,11 @@ struct Camera {
 };
 
 void drawFrame(Renderer& renderer, const Scene& scene, glm::vec3 eye,
-               const Camera& camera, int width, int height)
+               const Camera& camera, int width, int height, float time = 0)
 {
     const auto projection = glm::perspective(glm::radians(54.0f), float(width) / float(height), 0.06f, 50.0f);
     const auto view = glm::lookAt(eye, eye + camera.forward(), up);
-    renderer.draw(scene, projection * view, eye, width, height);
+    renderer.draw(scene, projection * view, eye, width, height, time);
 }
 
 void drawCrosshair(int width, int height, bool canRotate)
@@ -184,7 +185,11 @@ void run(GLFWwindow* window, const Capture& capture)
         setup.filterColor = capture.filter;
 
         glm::vec3 eye = game.eye();
-        if (capture.mirrorCloseup != 0) {
+        if (capture.windowView) {
+            eye = {-5.5f, lab::eyeHeight, 2.2f};
+            camera.yaw = -160.0f;
+            camera.pitch = 2.0f;
+        } else if (capture.mirrorCloseup != 0) {
             eye = capture.mirrorCloseup == 1
                 ? glm::vec3{-1.37f, lab::eyeHeight, -1.97f}
                 : glm::vec3{-1.90f, lab::eyeHeight, -1.20f};
@@ -281,7 +286,7 @@ void run(GLFWwindow* window, const Capture& capture)
         int height = 0;
         glfwGetFramebufferSize(window, &width, &height);
         if (width > 0 && height > 0) {
-            drawFrame(renderer, game.scene(), game.eye(), camera, width, height);
+            drawFrame(renderer, game.scene(), game.eye(), camera, width, height, static_cast<float>(now));
             drawCrosshair(width, height, control != Control::None);
             glfwSwapBuffers(window);
         } else {
@@ -312,7 +317,9 @@ int main(int argc, char** argv)
         } else if (argument == "--view" && i + 1 < argc) {
             const std::string view = argv[++i];
             capture.mirrorCloseup = 0;
-            if (view == "corridor") capture.view = Area::Observation;
+            capture.windowView = view == "window";
+            if (capture.windowView) capture.view = Area::Reflection;
+            else if (view == "corridor") capture.view = Area::Observation;
             else if (view == "filter") capture.view = Area::Filter;
             else if (view == "reflection") capture.view = Area::Reflection;
             else if (view == "mirror" || view == "mirror-side") {
@@ -334,7 +341,7 @@ int main(int argc, char** argv)
             }
         } else {
             std::cerr << "Usage: LightPathReboot [--capture preview.ppm [--solved] [--blocked]"
-                         " [--view reflection|corridor|filter|mirror|mirror-side] [--filter clear|amber|blue]"
+                         " [--view reflection|window|corridor|filter|mirror|mirror-side] [--filter clear|amber|blue]"
                          " [--player-blocks] [--unaligned]]\n";
             return 1;
         }

@@ -65,7 +65,7 @@ Scene lab::makeScene(const Setup& setup)
 
     Scene scene;
     scene.player = setup.player;
-    scene.spotLights.push_back({{{-2.85f, 4.50f, 2.76f}, warmWhite, 158.0f, 15.0f},
+    scene.spotLights.push_back({{{-2.85f, 4.50f, 2.76f}, warmWhite, 45.0f, 15.0f},
                       {0.45f, 0.55f, -1.55f}, glm::radians(30.0f), glm::radians(48.0f)});
     scene.boxes.reserve(230);
     auto box = [&](vec3 center, vec3 size, vec3 color, float yaw = 0.0f,
@@ -79,12 +79,29 @@ Scene lab::makeScene(const Setup& setup)
     box({0, 5.17f, 0}, {16.3f, 0.34f, 17.3f}, dark);
     box({0, 2.5f, 8.25f}, {16.3f, 5.0f, 0.3f}, frame);
     for (float side : {-1.0f, 1.0f}) {
-        box({side * 8.06f, 2.5f, 0}, {0.30f, 5.0f, 17.0f}, frame);
-        box({side * 7.84f, 0.19f, 0}, {0.28f, 0.38f, 16.8f}, dark);
-        for (int bay = -2; bay <= 2; ++bay) {
-            const float z = bay * 3.2f;
-            box({side * 7.85f, 2.52f, z}, {0.19f, 3.7f, 2.94f}, cladding).bevel = true;
-            box({side * 7.68f, 3.91f, z}, {0.15f, 0.12f, 2.21f}, white, 0, 0.22f);
+        if (side < 0) {
+            // The sealed facade remains a physical boundary for players and puzzle rays.
+            auto& window = box({-7.94f, 2.5f, 0}, {.06f, 5, 16.4f}, {.21f,.29f,.47f});
+            window.opacity = .055f;
+            window.roughness = .07f;
+            for (int i=-3; i<=3; ++i) {
+                float z=i*2.68f;
+                box({-7.82f,2.5f,z}, {.28f,5,.115f}, dark);
+                box({-7.66f,2.5f,z}, {.05f,5,.052f}, metal).metalness=.76f;
+            }
+            for (float y : {.28f, .99f, 4.26f, 4.86f})
+                box({-7.8f,y,0}, {.24f,.075f,16.4f}, dark);
+            box({-7.79f,.13f,0}, {.39f,.26f,16.4f}, frame);
+            box({-7.58f,.24f,0}, {.04f,.023f,16.3f}, warmWhite,0,.83f);
+            box({-7.79f,4.73f,0}, {.4f,.54f,16.4f}, dark);
+        } else {
+            box({side * 8.06f, 2.5f, 0}, {0.30f, 5.0f, 17.0f}, frame);
+            box({side * 7.84f, 0.19f, 0}, {0.28f, 0.38f, 16.8f}, dark);
+            for (int bay = -2; bay <= 2; ++bay) {
+                const float z = bay * 3.2f;
+                box({side * 7.85f, 2.52f, z}, {0.19f, 3.7f, 2.94f}, cladding).bevel = true;
+                box({side * 7.68f, 3.91f, z}, {0.15f, 0.12f, 2.21f}, white, 0, 0.22f);
+            }
         }
         box({side * 5.8f, 4.82f, -0.2f}, {0.36f, 0.34f, 16.0f}, frame);
         box({side * 3.8f, 4.70f, 0}, {0.17f, 0.05f, 11.8f}, white, 0, 0.35f);
@@ -104,6 +121,15 @@ Scene lab::makeScene(const Setup& setup)
         box({x, 3.65f, -7.90f}, {1.65f, 0.07f, 0.05f}, dark);
     }
 
+    // Recessed service rails and a segmented bay number.
+    for (float y : {.18f,4.5f})
+        box({-3.16f,y,-8.01f},{9.5f,.085f,.14f},dark);
+    for (int j=0;j<7;++j)
+        box({-3.65f, .7f+j*.058f,-7.935f},{1.43f,.028f,.035f},dark);
+    for(float x : {-4.12f,-3.52f,-2.98f})
+        box({x,2.48f,-7.927f},{.11f,1.12f,.04f},white,0,.33f);
+    for(float y : {1.97f,2.99f})
+        box({-3.82f,y,-7.927f},{.6f,.1f,.04f},white,0,.33f);
     addDoor(scene, exitX, -8.30f, setup.reflectionDoor);
     for (int i = 0; i < 9; ++i) {
         box({1.99f + i * 0.30f, 0.015f, -7.21f}, {0.12f, 0.022f, 0.43f}, amber,
@@ -118,6 +144,11 @@ Scene lab::makeScene(const Setup& setup)
         housing.bevel = true;
         housing.roughness = 0.34f;
         housing.metalness = 0.45f;
+        for(float side : {-1.f,1.f}){
+            box({x+side*.5f,.36f,z+.48f},{.06f,.52f,.05f},metal).metalness=.72f;
+            for(int i=0;i<6;++i)
+                box({x+side*.552f,.23f+i*.046f,z},{.018f,.024f,.62f},dark);
+        }
         box({x, 0.34f, z + 0.49f}, {0.68f, 0.12f, 0.04f}, indicator, 0, 1.1f);
         return scene.boxes.size() - 1;
     };
@@ -166,8 +197,8 @@ Scene lab::makeScene(const Setup& setup)
     scene.boxes[receiverLens].emission = scene.receiverActive ? 2.4f : 0.55f;
 
     scene.lights = {
-        {{-6.7f, 3.85f, -1.22f}, white, 11.0f, 7.0f},
-        {{5.1f, 3.95f, 2.8f}, white, 9.0f, 7.0f},
+        {{-6.7f, 3.85f, -1.22f}, vec3(.52f,.61f,1), 4.0f, 7.0f},
+        {{5.1f, 3.95f, 2.8f}, vec3(.56f,.7f,1), 6.0f, 7.0f},
         {{-4.61f, opticalY + 0.10f, laneZ}, ice, 0.38f, 1.2f},
         {{mirrorX - 0.24f, opticalY + 0.20f, laneZ - 0.12f}, ice, scene.beams.size() > 1 ? 0.39f : 0.04f, 1.5f},
         {{mirrorX, 1.60f, receiverZ + 0.72f}, receiverStatus, scene.receiverActive ? 0.94f : 0.06f, 1.6f},

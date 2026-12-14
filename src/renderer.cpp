@@ -1,4 +1,5 @@
 #include "renderer.hpp"
+#include "dusk.hpp"
 
 #include <glad/gl.h>
 #include <glm/common.hpp>
@@ -17,7 +18,8 @@
 namespace {
 
 constexpr int shadowSize = 2048;
-constexpr int maxSpots = 3;
+constexpr int maxSpots = 4;
+const glm::vec3 sun = glm::normalize(glm::vec3(-1, .172f, -.47f));
 constexpr int cubeVertexCount = 36;
 
 const char* shadowVertex = R"(#version 330 core
@@ -70,7 +72,7 @@ uniform vec4 uLightPositions[12];
 uniform vec4 uLightColors[12];
 uniform sampler2DArrayShadow uShadowMap;
 uniform int uSpotCount;
-uniform mat4 uLightViewProjection[3];
+uniform mat4 uLightViewProjection[4];
 uniform vec4 uSpotPositions[3];
 uniform vec4 uSpotDirections[3];
 uniform vec4 uSpotColors[3];
@@ -81,6 +83,23 @@ uniform vec3 uBeamSpotColor;
 uniform sampler2D uMirrorTexture;
 uniform vec3 uMirrorNormal;
 uniform vec2 uViewportSize;
+uniform sampler2D uFloor, uWindow;
+uniform bool uPlanar;
+uniform vec3 uSun;
+uniform vec4 uBases[12];
+uniform int uBaseCount;
+
+float grain(vec2 p) {
+    vec3 a=fract(p.xyx*vec3(.1031,.103,.0973));
+    a+=dot(a,a.yzx+33.33);
+    return fract((a.x+a.y)*a.z);
+}
+float stone(vec2 p) {
+    vec2 i=floor(p), f=fract(p);
+    f=f*f*(3.-2.*f);
+    return mix(mix(grain(i),grain(i+vec2(1,0)),f.x),
+               mix(grain(i+vec2(0,1)),grain(i+1.),f.x),f.y)-.5;
+}
 
 vec3 evaluateLight(vec3 normal, vec3 viewDir, vec3 lightDir, vec3 color, float roughness)
 {
@@ -142,13 +161,28 @@ void main()
         vec2 seam = 1.0 - smoothstep(vec2(0.014) - aa, vec2(0.014) + aa, edge);
         float variation = fract(sin(dot(floor(uv), vec2(127.1, 311.7))) * 43758.5453);
         float grout = max(seam.x, seam.y);
-        float grainA = sin(vPosition.x * 77.0 + sin(vPosition.z * 36.0));
-        float grainB = sin(vPosition.z * 91.0 + sin(vPosition.x * 43.0));
+        float grainA = vPosition.z > -8.14 ? stone(vPosition.xz*45.) : sin(vPosition.x * 77.0 + sin(vPosition.z * 36.0));
+        float grainB = vPosition.z > -8.14 ? stone(vPosition.zx*51.) : sin(vPosition.z * 91.0 + sin(vPosition.x * 43.0));
         float fineDetail = 1.0 - smoothstep(0.012, 0.038, length(fwidth(vPosition.xz)));
         color *= (0.89 + variation * 0.16 + 0.035 * grainA * grainB * fineDetail)
                * mix(1.0, 0.52, grout);
-        normal = normalize(normal + 0.048 * fineDetail * vec3(grainA, 0.0, grainB));
+        normal = normalize(normal + (vPosition.z > -8.14 ? .016 : .048) * fineDetail * vec3(grainA, 0.0, grainB));
         roughness = mix(0.41 + variation * 0.19, 0.90, grout);
+    }
+
+    bool lab = vPosition.z > -8.14;
+    bool slab = lab && uTiled && normal.y>.8;
+    bool facade = lab && uOpacity<1. && vPosition.x < -7.8;
+    if(lab && uEmission==0. && !facade){
+        vec3 axis=abs(normal);
+        vec2 st=axis.y>.7?vPosition.xz:(axis.x>.7?vPosition.zy:vPosition.xy);
+        float detail=1.-smoothstep(.003,.027,length(fwidth(st)));
+        float mottling=stone(st*2.)+.55*stone(st*9.)+.32*stone(st*32.);
+        float fine=stone(st*137.)*detail;
+        color*=1.+.12*mottling+.16*fine;
+        roughness=clamp(roughness+.13*mottling+.19*fine,.13,.89);
+        vec3 bump=vec3(fine,stone(st*97.)*detail,mottling);
+        normal=normalize(normal+.044*(bump-normal*dot(normal,bump)));
     }
 
     vec3 lighting = color * mix(vec3(0.052, 0.058, 0.065), vec3(0.108, 0.12, 0.132),
@@ -172,6 +206,46 @@ void main()
                       * evaluateLight(normal, viewDir, lightDir, color, roughness);
         }
     }
+    if(lab){
+        float openSky=clamp(.55-.052*vPosition.x,0.,1.);
+        lighting+=color*(vec3(.14,.19,.49)*openSky*(.7-.3*normal.x)
+                       +vec3(.12,.045,.022)*max(-normal.y,0.));
+        if(dot(normal,uSun)>0.)
+            lighting+=vec3(6.4,2.32,.98)*shadowVisibility(3,normalize(vNormal))
+                    *evaluateLight(normal,viewDir,uSun,color,roughness);
+        vec3 reflected=reflect(-viewDir,normal);
+        if(reflected.x<-.01 && !slab){
+            vec3 hit=vPosition+reflected*((-7.91-vPosition.x)/reflected.x);
+            float edge=min(2.1-abs(hit.y-2.36),8.-abs(hit.z));
+            lighting+=vec3(.67,.32,.29)*smoothstep(-.5,.55,edge)
+                     *(.055+uMetalness*.38)*(1.-roughness);
+        }
+        if(slab && uPlanar){
+            vec2 uv=gl_FragCoord.xy/uViewportSize+normal.xz*.021;
+            float fresnel=pow(1.-clamp(dot(viewDir,normal),0.,1.),4.);
+            lighting+=textureLod(uFloor,uv,roughness*5.).rgb
+                     *(.082+.34*fresnel)*(1.-smoothstep(.56,.9,roughness));
+            // Approximate near-field occlusion from the actual pedestal footprints.
+            float gap=8.-max(abs(vPosition.x),abs(vPosition.z));
+            for(int i=0;i<uBaseCount;i++){
+                vec4 base=uBases[i];
+                gap=min(gap,length(max(abs(vPosition.xz-base.xy)-base.zw,vec2(0))));
+            }
+            lighting*=1.-.65*exp(-max(gap,0.)*9.);
+        }
+        if(uPlanar && uOpacity==1.){
+            // Jittered single scattering through the sun's orthographic shadow map.
+            vec3 a=(uLightViewProjection[3]*vec4(uEye,1)).xyz*.5+.5;
+            vec3 b=(uLightViewProjection[3]*vec4(vPosition,1)).xyz*.5+.5;
+            float jitter=grain(gl_FragCoord.xy), scatter=0.;
+            for(int i=0;i<12;++i){
+                vec3 q=mix(a,b,(float(i)+jitter)/12.);
+                scatter+=texture(uShadowMap,vec4(q.xy,3.,q.z));
+            }
+            float phase=.12+pow(max(0.,dot(-viewDir,uSun)),8.);
+            lighting+=vec3(1.,.48,.24)*phase*scatter*length(uEye-vPosition)*.0011;
+        }
+    }
     lighting += uEmission * uColor;
 
     vec3 fromSpot = vPosition - uBeamSpotCenter;
@@ -184,15 +258,18 @@ void main()
 
     float fog = 1.0 - exp(-0.004 * length(uEye - vPosition));
     lighting = mix(lighting, vec3(0.025, 0.037, 0.055), fog);
-    // ACES tone-curve approximation by Krzysztof Narkowicz (CC0).
-    vec3 mapped = clamp((lighting * (2.51 * lighting + 0.03))
-                       / (lighting * (2.43 * lighting + 0.59) + 0.14), 0.0, 1.0);
+    // Stay linear until all transparent surfaces and beams have been blended.
+
     float opacity = uOpacity;
     if (uOpacity < 1.0) {
         float edge = pow(1.0 - abs(dot(normal, viewDir)), 4.0);
         opacity = min(opacity + 0.30 * edge, 0.8);
     }
-    vec3 displayColor = pow(mapped, vec3(1.0 / 2.2));
+    vec3 displayColor = lighting;
+    if(facade && uPlanar){
+        displayColor=texture(uWindow,gl_FragCoord.xy/uViewportSize).rgb;
+        opacity=.072+.54*pow(1.-abs(dot(normal,viewDir)),4.);
+    }
     if (dot(normal, uMirrorNormal) > 0.999) {
         vec3 reflected = texture(uMirrorTexture, gl_FragCoord.xy / uViewportSize).rgb;
         displayColor = mix(displayColor, reflected, 0.94) * vec3(0.975, 0.991, 1.0);
@@ -233,7 +310,7 @@ void main()
     float core = 1.0 - smoothstep(0.085 - antialias, 0.15 + antialias, x);
     float halo = exp(-5.0 * x * x) * (1.0 - smoothstep(0.58, 1.0, x));
     float peak = max(uColor.r, max(uColor.g, uColor.b));
-    fragColor = vec4(mix(uColor, vec3(peak), 0.27 * core),
+    fragColor = vec4(2.25*mix(uColor, vec3(peak), 0.27 * core),
                      0.71 * core + 0.12 * halo);
 }
 )";
@@ -432,6 +509,7 @@ bool mirrorVisible(const Box& mirror, glm::vec4 plane, const glm::mat4& viewProj
 } // namespace
 
 struct Renderer::Lighting {
+    float time = 0;
     int spotCount = 0;
     int lightCount = 0;
     std::array<glm::mat4, maxSpots> matrices{};
@@ -442,6 +520,12 @@ struct Renderer::Lighting {
 
 Renderer::~Renderer()
 {
+    glDeleteProgram(sky_);
+    glDeleteProgram(dust_);
+    glDeleteProgram(finish_);
+    glDeleteTextures(1,&hdr_);
+    glDeleteRenderbuffers(1,&depth_);
+    glDeleteFramebuffers(1,&hdrFbo_);
     glDeleteTextures(static_cast<GLsizei>(reflectionTextures_.size()), reflectionTextures_.data());
     glDeleteRenderbuffers(1, &reflectionDepth_);
     glDeleteFramebuffers(1, &reflectionFramebuffer_);
@@ -456,6 +540,12 @@ Renderer::~Renderer()
 
 void Renderer::initialize()
 {
+    sky_ = makeProgram(dusk::fullscreen,dusk::sky);
+    dust_ = makeProgram(dusk::motes,dusk::dust);
+    finish_ = makeProgram(dusk::fullscreen,dusk::finalPass);
+    glGenFramebuffers(1,&hdrFbo_);
+    glGenTextures(1,&hdr_);
+    glGenRenderbuffers(1,&depth_);
     boxProgram_ = makeProgram(boxVertex, boxFragment);
     beamProgram_ = makeProgram(beamVertex, beamFragment);
     shadowProgram_ = makeProgram(shadowVertex, shadowFragment);
@@ -524,6 +614,25 @@ void Renderer::initialize()
     glGenTextures(static_cast<GLsizei>(reflectionTextures_.size()), reflectionTextures_.data());
 }
 
+void Renderer::resizeHDR(int width, int height)
+{
+    if (width == hdrWidth_ && height == hdrHeight_) return;
+    glBindTexture(GL_TEXTURE_2D,hdr_);
+    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA16F,width,height,0,GL_RGBA,GL_FLOAT,nullptr);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+    glBindRenderbuffer(GL_RENDERBUFFER,depth_);
+    glRenderbufferStorage(GL_RENDERBUFFER,GL_DEPTH_COMPONENT24,width,height);
+    glBindFramebuffer(GL_FRAMEBUFFER,hdrFbo_);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_RENDERBUFFER,depth_);
+    glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,hdr_,0);
+    if(glCheckFramebufferStatus(GL_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE)
+        throw std::runtime_error("HDR buffer incomplete");
+    hdrWidth_=width;
+    hdrHeight_=height;
+}
+
 void Renderer::resizeReflectionTargets(int width, int height)
 {
     if (reflectionWidth_ == width && reflectionHeight_ == height) {
@@ -532,7 +641,7 @@ void Renderer::resizeReflectionTargets(int width, int height)
     glActiveTexture(GL_TEXTURE1);
     for (GLuint texture : reflectionTextures_) {
         glBindTexture(GL_TEXTURE_2D, texture);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -585,10 +694,14 @@ void Renderer::drawShadowMap(const Scene& scene, const glm::mat4& lightViewProje
 }
 
 void Renderer::draw(const Scene& scene, const glm::mat4& viewProjection,
-                    glm::vec3 eye, int width, int height)
+                    glm::vec3 eye, int width, int height, float time)
 {
     Lighting lighting;
-    lighting.spotCount = std::min(static_cast<int>(scene.spotLights.size()), maxSpots);
+    lighting.time=time;
+    lighting.matrices[3]=glm::ortho(-12.f,12.f,-8.f,8.f,1.f,48.f)
+        *glm::lookAt(sun*24.f,glm::vec3(0),glm::vec3(0,1,0));
+    drawShadowMap(scene,lighting.matrices[3],3);
+    lighting.spotCount = std::min(static_cast<int>(scene.spotLights.size()), maxSpots-1);
     for (int i = 0; i < lighting.spotCount; ++i) {
         const SpotLight& spot = scene.spotLights[i];
         const auto projection = glm::perspective(spot.outerAngle * 2.0f, 1.0f, 0.16f, spot.source.range);
@@ -630,8 +743,38 @@ void Renderer::draw(const Scene& scene, const glm::mat4& viewProjection,
                  reflectionWidth_, reflectionHeight_, {}, clip);
         faces[mirrorCount++] = &box;
     }
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    // Single-bounce reflections for the polished floor and facade.
+    if(eye.z > -8.4f) {
+        resizeReflectionTargets(std::max(width*3/4,1),std::max(height*3/4,1));
+        const glm::vec4 planes[]={{0,1,0,0},{1,0,0,7.91f}};
+        for(int i=0;i<2;++i){
+            const GLuint target=reflectionTextures_[mirrorTargetCount+i];
+            glBindFramebuffer(GL_FRAMEBUFFER,reflectionFramebuffer_);
+            glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,target,0);
+            auto transform=reflectionTransform(planes[i]);
+            drawView(scene,lighting,viewProjection*transform,glm::vec3(transform*glm::vec4(eye,1)),
+                     reflectionWidth_,reflectionHeight_,{},planes[i]-glm::vec4(0,0,0,.003f));
+            if(i==0){
+                glBindTexture(GL_TEXTURE_2D,target);
+                glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR_MIPMAP_LINEAR);
+                glGenerateMipmap(GL_TEXTURE_2D);
+                glBindTexture(GL_TEXTURE_2D,0);
+            }
+        }
+    }
+    resizeHDR(width,height);
+    glBindFramebuffer(GL_FRAMEBUFFER,hdrFbo_);
     drawView(scene, lighting, viewProjection, eye, width, height, faces);
+    glBindFramebuffer(GL_FRAMEBUFFER,0);
+    glBindTexture(GL_TEXTURE_2D,hdr_);
+    glGenerateMipmap(GL_TEXTURE_2D);
+    glDisable(GL_DEPTH_TEST);
+    glUseProgram(finish_);
+    glUniform1f(glGetUniformLocation(finish_,"glow"),eye.z>-8.4f?1.f:0.f);
+    glBindVertexArray(vertexArray_);
+    glDrawArrays(GL_TRIANGLES,0,3);
+    glBindVertexArray(0);
+    glBindTexture(GL_TEXTURE_2D,0);
 }
 
 void Renderer::drawView(const Scene& scene, const Lighting& lighting, const glm::mat4& viewProjection,
@@ -656,11 +799,33 @@ void Renderer::drawView(const Scene& scene, const Lighting& lighting, const glm:
     glUniform4fv(boxUniforms_.clipPlane, 1, glm::value_ptr(clip));
     glUniform2f(boxUniforms_.viewportSize, static_cast<float>(width), static_cast<float>(height));
     glUniform1i(boxUniforms_.mirrorTexture, 1);
+    const bool planar=!clipPlane && eye.z>-8.4f;
+    glUniform3fv(glGetUniformLocation(boxProgram_,"uSun"),1,glm::value_ptr(sun));
+    glUniform1i(glGetUniformLocation(boxProgram_,"uPlanar"),planar);
+    if(planar){
+        std::array<glm::vec4,12> bases{};
+        int count=0;
+        for(const Box& box : scene.boxes){
+            if(box.center.z > -8 && box.center.y > 0 && box.center.y-box.size.y*.5f < .002f
+                && box.size.x < 2 && box.size.z < 2 && box.size.x > .5f && box.yaw == 0
+                && count < static_cast<int>(bases.size())){
+                bases[count++]={box.center.x,box.center.z,box.size.x*.5f,box.size.z*.5f};
+            }
+        }
+        glUniform1i(glGetUniformLocation(boxProgram_,"uBaseCount"),count);
+        glUniform4fv(glGetUniformLocation(boxProgram_,"uBases[0]"),count,glm::value_ptr(bases[0]));
+    }
+    glUniform1i(glGetUniformLocation(boxProgram_,"uFloor"),2);
+    glUniform1i(glGetUniformLocation(boxProgram_,"uWindow"),3);
+    for(int i=0;i<2;++i){
+        glActiveTexture(GL_TEXTURE2+i);
+        glBindTexture(GL_TEXTURE_2D,planar?reflectionTextures_[mirrorTargetCount+i]:0);
+    }
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D_ARRAY, shadowMap_);
     glUniform1i(boxUniforms_.shadowMap, 0);
     glUniform1i(boxUniforms_.spotCount, lighting.spotCount);
-    glUniformMatrix4fv(boxUniforms_.lightViewProjection, lighting.spotCount, GL_FALSE, glm::value_ptr(lighting.matrices[0]));
+    glUniformMatrix4fv(boxUniforms_.lightViewProjection, maxSpots, GL_FALSE, glm::value_ptr(lighting.matrices[0]));
     glUniform4fv(boxUniforms_.spotPositions, lighting.spotCount, glm::value_ptr(lighting.spotPositions[0]));
     glUniform4fv(boxUniforms_.spotDirections, lighting.spotCount, glm::value_ptr(lighting.spotDirections[0]));
     glUniform4fv(boxUniforms_.spotColors, lighting.spotCount, glm::value_ptr(lighting.spotColors[0]));
@@ -718,6 +883,19 @@ void Renderer::drawView(const Scene& scene, const Lighting& lighting, const glm:
         }
     });
 
+    // Draw the sky only where opaque geometry left the far depth untouched.
+    glDisable(GL_CLIP_DISTANCE0);
+    glDisable(GL_CULL_FACE);
+    glDepthFunc(GL_LEQUAL);
+    glUseProgram(sky_);
+    glUniform3fv(glGetUniformLocation(sky_,"eye"),1,glm::value_ptr(eye));
+    glUniform3fv(glGetUniformLocation(sky_,"sun"),1,glm::value_ptr(sun));
+    glUniform1f(glGetUniformLocation(sky_,"time"),lighting.time);
+    glUniformMatrix4fv(glGetUniformLocation(sky_,"inverseVP"),1,GL_FALSE,glm::value_ptr(glm::inverse(viewProjection)));
+    glDrawArrays(GL_TRIANGLES,0,3);
+    glDepthFunc(GL_LESS);
+    if(clipPlane) glEnable(GL_CLIP_DISTANCE0);
+
     // Test against the opaque geometry, but preserve its depth for subsequent beams.
     glDisable(GL_CULL_FACE);
     glEnable(GL_BLEND);
@@ -746,6 +924,16 @@ void Renderer::drawView(const Scene& scene, const Lighting& lighting, const glm:
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     }
 
+    if(planar){
+        glUseProgram(dust_);
+        glUniformMatrix4fv(glGetUniformLocation(dust_,"vp"),1,GL_FALSE,glm::value_ptr(viewProjection));
+        glUniformMatrix4fv(glGetUniformLocation(dust_,"lightVP"),1,GL_FALSE,glm::value_ptr(lighting.matrices[3]));
+        glUniform1f(glGetUniformLocation(dust_,"time"),lighting.time);
+        glUniform1f(glGetUniformLocation(dust_,"height"),float(height));
+        glEnable(GL_PROGRAM_POINT_SIZE);
+        glDrawArrays(GL_POINTS,0,1850);
+        glDisable(GL_PROGRAM_POINT_SIZE);
+    }
     // Blend the panes with the scene and beams already behind them.
     std::sort(glass.begin(), glass.end(), [eye](const Box* lhs, const Box* rhs) {
         const glm::vec3 a = lhs->center - eye;

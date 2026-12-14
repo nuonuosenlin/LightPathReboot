@@ -2,6 +2,12 @@
 
 第一人称光学解谜原型，使用 C++17、OpenGL 3.3 Core、GLFW、GLAD 和 GLM。工程自带依赖源码，配置时无需下载。
 
+![黄昏反射实验室](preview/dusk-lab.png)
+
+第一关的落地窗面向程序生成的黄昏城市。[窗边视角](preview/dusk-window.png)中能看到缓慢移动的云层和三层带视差的建筑剪影。城市仅作远景。窗玻璃保持实体碰撞，窗框、设备和人物会遮挡夕阳。漂浮尘埃与空气散射共用正交太阳阴影图。
+
+地板和窗玻璃各使用一层实时平面倒影，地面用不同 mip 层近似粗糙反射。表面微纹理由着色器生成。主画面与倒影先在 RGBA16F 中合成，最后统一执行色调映射和 Gamma 校正。第一关额外使用多尺度泛光。天空、粒子和最终合成着色器见 `src/dusk.hpp`。
+
 ![镜面实时映出人物和房间](preview/planar-mirror.png)
 
 ## 编译与运行
@@ -38,6 +44,7 @@ cmake --build build
 
 ```powershell
 .\build\LightPathReboot.exe --capture standby.ppm
+.\build\LightPathReboot.exe --view window --capture window.ppm
 .\build\LightPathReboot.exe --solved --capture powered.ppm
 .\build\LightPathReboot.exe --solved --blocked --capture blocked.ppm
 .\build\LightPathReboot.exe --view corridor --capture corridor.ppm
