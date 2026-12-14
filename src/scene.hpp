@@ -32,6 +32,10 @@ struct Box {
     bool bevel = false;
     float roughness = 0.62f;
     float metalness = 0.0f;
+    // Scales the lab's stone mottling and bump. The player is drawn with the same
+    // shader as the concrete, so parts must opt out or the face and the hair pick up
+    // the slab's grain, which reads as dirt on skin and as a lumpy rock for hair.
+    float detail = 1.0f;
 };
 
 struct BeamSegment {
