@@ -116,8 +116,8 @@ std::optional<RayHit> traceBeam(Scene& scene, glm::vec3 origin, glm::vec3 direct
     constexpr float range = 25.0f;
     glm::vec3 start = origin;
     std::optional<std::size_t> skipGlass;
-    bool reflected = false;
-    for (int segment = 0; segment < 8; ++segment) {
+    int bounces = 0;
+    for (int segment = 0; segment < 16; ++segment) {
         const auto hit = castRay(scene.boxes, origin, direction, range, skipGlass);
         const float surfaceDistance = hit ? hit->distance : range;
         if (scene.player) {
@@ -139,10 +139,11 @@ std::optional<RayHit> traceBeam(Scene& scene, glm::vec3 origin, glm::vec3 direct
             color *= box.transmission;
             // The pane has visible thickness. Apply its transmission only at the entry face.
             skipGlass = hit->boxIndex;
-        } else if (box.surface == Surface::Mirror && !reflected &&
+        } else if (box.surface == Surface::Mirror && bounces < 8 &&
                    glm::dot(hit->normal, mirrorNormal(box.yaw)) > 0.99f) {
             direction = glm::reflect(direction, hit->normal);
-            reflected = true;
+            color *= lab::reflectance;
+            ++bounces;
         } else {
             return hit;
         }

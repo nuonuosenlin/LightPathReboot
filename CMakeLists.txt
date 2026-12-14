@@ -1,6 +1,15 @@
 cmake_minimum_required(VERSION 3.15)
 project(LightPathReboot LANGUAGES C CXX)
 
+option(LIGHTPATH_TESTS "Build the two-room gameplay regression test" OFF)
+if(LIGHTPATH_TESTS)
+    enable_testing()
+    add_executable(BridgeTest tests/bridge.cpp src/scene.cpp src/geometry.cpp src/laboratory.cpp src/filter_room.cpp)
+    target_compile_features(BridgeTest PRIVATE cxx_std_17)
+    target_include_directories(BridgeTest PRIVATE src vendor vendor/glfw/deps)
+    add_test(NAME bridge_and_puzzles COMMAND BridgeTest)
+endif()
+
 find_package(OpenGL REQUIRED)
 set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "")
 set(GLFW_BUILD_TESTS OFF CACHE BOOL "")
@@ -17,6 +26,10 @@ add_executable(LightPathReboot
     src/scene.cpp
     vendor/glfw/deps/glad_gl.c
 )
+add_custom_command(TARGET LightPathReboot POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+            "${CMAKE_CURRENT_SOURCE_DIR}/assets" "$<TARGET_FILE_DIR:LightPathReboot>/assets"
+    VERBATIM)
 target_compile_features(LightPathReboot PRIVATE cxx_std_17)
 target_compile_definitions(LightPathReboot PRIVATE GLFW_INCLUDE_NONE)
 target_include_directories(LightPathReboot SYSTEM PRIVATE vendor vendor/glfw/deps)

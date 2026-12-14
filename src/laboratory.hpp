@@ -14,7 +14,8 @@ public:
     bool filterUnlocked() const { return setup_.filterDoor.unlocked; }
     bool completed() const { return completed_; }
     bool blockerPresent() const { return setup_.blockerPresent; }
-    FilterColor filterColor() const { return setup_.filterColor; }
+    glm::vec3 rgb() const { return setup_.rgb; }
+    void setRGB(glm::vec3 rgb);
     Area area() const;
 
     void reset();
@@ -30,6 +31,7 @@ private:
     glm::vec3 eye_{};
     float heading_ = 0.0f;
     std::size_t mirrorStep_ = 0;
+    std::size_t relayStep_ = 0;
     std::size_t filterMirrorStep_ = 0;
     bool completed_ = false;
 

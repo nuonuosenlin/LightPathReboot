@@ -5,25 +5,31 @@
 #include <glm/mat4x4.hpp>
 #include <glm/vec4.hpp>
 #include <array>
+#include <filesystem>
 
 class Renderer {
 public:
+    // F3 through F7: materials, SSAO, PCSS, sky probe and FXAA.
+    std::array<bool,5> effects{true,true,true,true,true};
     Renderer() = default;
     ~Renderer();
     Renderer(const Renderer&) = delete;
     Renderer& operator=(const Renderer&) = delete;
 
-    void initialize();
+    void initialize(const std::filesystem::path& materials);
     void draw(const Scene& scene, const glm::mat4& viewProjection,
               glm::vec3 eye, int width, int height, float time = 0);
 
 private:
-    static constexpr std::size_t mirrorTargetCount = 2;
+    static constexpr std::size_t mirrorTargetCount = 3;
     using MirrorFaces = std::array<const Box*, mirrorTargetCount>;
     struct Lighting;
 
     unsigned int sky_ = 0, dust_ = 0, finish_ = 0;
     unsigned int hdrFbo_ = 0, hdr_ = 0, depth_ = 0;
+    std::array<unsigned int,3> maps_{};
+    unsigned int rawDepthSampler_=0, environment_=0, postFbo_=0, display_=0, aa_=0;
+    void loadMaterials(const std::filesystem::path& folder);
     int hdrWidth_ = 0, hdrHeight_ = 0;
     void resizeHDR(int width, int height);
     unsigned int boxProgram_ = 0;
@@ -35,7 +41,7 @@ private:
     unsigned int shadowMap_ = 0;
     unsigned int reflectionFramebuffer_ = 0;
     unsigned int reflectionDepth_ = 0;
-    std::array<unsigned int, mirrorTargetCount + 2> reflectionTextures_{};
+    std::array<unsigned int, mirrorTargetCount + 3> reflectionTextures_{};
     int reflectionWidth_ = 0;
     int reflectionHeight_ = 0;
     int bevelVertexCount_ = 0;

@@ -14,7 +14,7 @@ enum class Surface {
     Glass,
 };
 
-enum class Control { None, Mirror, FilterMirror, Filter };
+enum class Control { None, Mirror, Relay, FilterMirror, Filter };
 enum class FilterColor { Clear, Blue, Amber };
 
 struct Box {
@@ -61,12 +61,14 @@ struct BeamSpot {
 };
 
 struct Scene {
+    float powerTime = 0;
     std::vector<Box> boxes;
     std::vector<BeamSegment> beams;
     std::vector<PointLight> lights;
     std::vector<SpotLight> spotLights;
     std::optional<PlayerPose> player;
     std::optional<BeamSpot> filterSpot;
+    std::size_t spectrumStart = 0;
     bool receiverActive = false;
     bool filterReceiverActive = false;
 };
@@ -85,10 +87,13 @@ bool playerOverlaps(const Box& box, glm::vec3 eye);
 glm::vec3 mirrorNormal(float yaw);
 
 namespace lab {
+inline constexpr float sunsetDuration = 32.f;
 inline constexpr float exitX = 3.20f;
-inline constexpr float filterEntranceZ = -14.65f;
+inline constexpr float filterEntranceZ = -20.65f;
 inline constexpr float finalExitX = 5.35f;
-inline constexpr float finalExitZ = -23.70f;
+inline constexpr float finalExitZ = -33.70f;
+inline constexpr glm::vec3 amberTarget{1.f,.48f,.11f};
+inline constexpr float reflectance = .90f;
 inline constexpr float solutionAngleDefault = -15.0f;
 inline constexpr float solutionAngleDegrees = -45.0f;
 inline constexpr float filterMirrorDefaultDegrees = 115.0f;
@@ -101,11 +106,13 @@ struct DoorState {
 };
 
 struct Setup {
+    float powerTime = 0;
     float mirrorYaw = 0.0f;
     float filterMirrorYaw = 0.0f;
     DoorState reflectionDoor;
     DoorState filterDoor;
-    FilterColor filterColor = FilterColor::Clear;
+    glm::vec3 rgb{1.f};
+    float relayYaw = 0;
     bool blockerPresent = false;
     std::optional<PlayerPose> player;
 };

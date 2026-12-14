@@ -1,4 +1,5 @@
 #include "scene.hpp"
+#include <algorithm>
 
 #include <glm/geometric.hpp>
 #include <glm/trigonometric.hpp>
@@ -65,9 +66,10 @@ Scene lab::makeScene(const Setup& setup)
 
     Scene scene;
     scene.player = setup.player;
+    scene.powerTime = setup.powerTime;
     scene.spotLights.push_back({{{-2.85f, 4.50f, 2.76f}, warmWhite, 45.0f, 15.0f},
                       {0.45f, 0.55f, -1.55f}, glm::radians(30.0f), glm::radians(48.0f)});
-    scene.boxes.reserve(230);
+    scene.boxes.reserve(440);
     auto box = [&](vec3 center, vec3 size, vec3 color, float yaw = 0.0f,
                    float emission = 0.0f, bool tiled = false) -> Box& {
         scene.boxes.push_back({center, size, color, yaw, emission, tiled});
@@ -89,7 +91,7 @@ Scene lab::makeScene(const Setup& setup)
                 box({-7.82f,2.5f,z}, {.28f,5,.115f}, dark);
                 box({-7.66f,2.5f,z}, {.05f,5,.052f}, metal).metalness=.76f;
             }
-            for (float y : {.28f, .99f, 4.26f, 4.86f})
+            for (float y : {.28f, 4.26f, 4.86f})
                 box({-7.8f,y,0}, {.24f,.075f,16.4f}, dark);
             box({-7.79f,.13f,0}, {.39f,.26f,16.4f}, frame);
             box({-7.58f,.24f,0}, {.04f,.023f,16.3f}, warmWhite,0,.83f);
@@ -204,6 +206,15 @@ Scene lab::makeScene(const Setup& setup)
         {{mirrorX, 1.60f, receiverZ + 0.72f}, receiverStatus, scene.receiverActive ? 0.94f : 0.06f, 1.6f},
         {{exitX, 2.45f, -7.52f}, exitStatus, setup.reflectionDoor.unlocked ? 0.52f : 0.22f, 2.3f},
     };
+    // Flush guide segments carry power from the receiver to the first gate.
+    for (int i=0; i<14; ++i) {
+        const float t = std::clamp((setup.powerTime - .06f*i)*12.f, 0.f, 1.f);
+        const vec3 center = i<10 ? vec3(1.4f+.2f*i,.005f,-6.36f)
+                                 : vec3(exitX,.005f,-6.36f-.2f*(i-9));
+        auto& strip = box(center,i<10 ? vec3(.18f,.009f,.046f) : vec3(.046f,.009f,.18f),
+                          ice*(.08f+.92f*t),0,2.6f*t);
+        strip.blocksMovement=false;
+    }
     appendFilterRoom(scene, setup);
     return scene;
 }
