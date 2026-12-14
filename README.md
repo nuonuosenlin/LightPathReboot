@@ -10,6 +10,10 @@
 
 ![镜面实时映出人物和房间](preview/planar-mirror.png)
 
+人物按设定图重建为低模 chibi 造型：深棕色齐耳波波头、砖红围巾、黑色长大衣和白色球鞋。波波头是单个椭球，发际线不单独建模，而是头发壳前表面与脸的交线，因此头骨、刘海和鬓角是连续的曲面，不会出现帽檐或横向接缝。
+
+![人物正面](preview/player-character.png)
+
 ## 编译与运行
 
 在已将 CMake、Ninja 和 MinGW-w64 加入 PATH 的 PowerShell 中，从工程根目录执行：
@@ -53,7 +57,10 @@ cmake --build build
 .\build\LightPathReboot.exe --view filter --filter amber --player-blocks --capture person-blocks.ppm
 .\build\LightPathReboot.exe --view mirror --capture mirror.ppm
 .\build\LightPathReboot.exe --view mirror-side --capture mirror-side.ppm
+.\build\LightPathReboot.exe --view reflection --portrait 5 --capture portrait.ppm
 ```
+
+`--portrait N`（1–6）把镜头绕人物旋转 45° 一圈：1–4 为四向半身、5 为正面全身、6 为面部近景，用来检查轮廓和发际线。
 
 ## 项目规划
 

@@ -25,11 +25,42 @@ std::optional<float> intersectPlayer(const PlayerPose& player, glm::vec3 origin,
     const auto localDir = inBoxAxes(direction, sine, cosine);
     std::optional<float> nearest;
     for (const auto& part : playerParts) {
-        const auto offset = 2.0f * (localOrigin - part.center) / part.size;
+        const auto halfSize = part.size * 0.5f;
+        const auto offset = localOrigin - part.center;
+        if (part.roundedBox) {
+            // Slab test against the beveled box the renderer draws for this part.
+            float enter = -std::numeric_limits<float>::infinity();
+            float leave = std::numeric_limits<float>::infinity();
+            for (int axis = 0; axis < 3 && enter <= leave; ++axis) {
+                if (std::abs(localDir[axis]) < rayEpsilon) {
+                    if (std::abs(offset[axis]) > halfSize[axis]) {
+                        enter = 1.0f;
+                        leave = 0.0f;
+                        break;
+                    }
+                    continue;
+                }
+                const float inverse = 1.0f / localDir[axis];
+                const float near = (-halfSize[axis] - offset[axis]) * inverse;
+                const float far = (halfSize[axis] - offset[axis]) * inverse;
+                enter = std::max(enter, std::min(near, far));
+                leave = std::min(leave, std::max(near, far));
+            }
+            if (enter > leave || leave < 0.0f) {
+                continue;
+            }
+            const float distance = std::max(enter, 0.0f);
+            if (distance < maxDistance) {
+                maxDistance = distance;
+                nearest = distance;
+            }
+            continue;
+        }
+        const auto ellipsoidOffset = 2.0f * (localOrigin - part.center) / part.size;
         const auto ray = 2.0f * localDir / part.size;
         const float a = glm::dot(ray, ray);
-        const float b = glm::dot(offset, ray);
-        const float discriminant = b * b - a * (glm::dot(offset, offset) - 1.0f);
+        const float b = glm::dot(ellipsoidOffset, ray);
+        const float discriminant = b * b - a * (glm::dot(ellipsoidOffset, ellipsoidOffset) - 1.0f);
         if (discriminant < 0.0f) {
             continue;
         }

@@ -27,6 +27,7 @@ struct Capture {
     bool blocker = false;
     bool playerBlocks = false;
     bool unaligned = false;
+    int portrait = 0;
 };
 
 struct Camera {
@@ -210,6 +211,19 @@ void run(GLFWwindow* window, const Capture& capture)
                 ? glm::vec3{0.31f, lab::eyeHeight, -3.1f}
                 : glm::vec3{4.72f, lab::eyeHeight, -19.15f}, glm::radians(15.0f)};
         }
+        if (capture.portrait != 0) {
+            const float angle = glm::radians(90.0f + 45.0f * static_cast<float>(capture.portrait - 1));
+            const glm::vec3 feet{0.31f, 0.0f, -3.1f};
+            setup.player = PlayerPose{feet + glm::vec3{0.0f, lab::eyeHeight, 0.0f}, 0.0f};
+            const bool closeup = capture.portrait == 6;
+            const float distance = capture.portrait == 5 ? 3.10f : (closeup ? 0.78f : 1.90f);
+            const float height = closeup ? 1.560f : 1.150f;
+            eye = feet + glm::vec3{glm::cos(angle) * distance, height, glm::sin(angle) * distance};
+            const glm::vec3 target = feet + glm::vec3{0.0f, closeup ? 1.560f : 1.050f, 0.0f};
+            const glm::vec3 toTarget = target - eye;
+            camera.yaw = glm::degrees(glm::atan(toTarget.z, toTarget.x));
+            camera.pitch = glm::degrees(glm::asin(glm::normalize(toTarget).y));
+        }
         Scene scene = lab::makeScene(setup);
         if (scene.receiverActive) {
             setup.reflectionDoor = {1.0f, true};
@@ -314,6 +328,8 @@ int main(int argc, char** argv)
             capture.playerBlocks = true;
         } else if (argument == "--unaligned") {
             capture.unaligned = true;
+        } else if (argument == "--portrait" && i + 1 < argc) {
+            capture.portrait = std::atoi(argv[++i]);
         } else if (argument == "--view" && i + 1 < argc) {
             const std::string view = argv[++i];
             capture.mirrorCloseup = 0;

@@ -43,6 +43,7 @@ private:
 
     struct BoxUniforms {
         int model, normalMatrix, viewProjection, eye, color, emission, tiled, opacity, roughness, metalness;
+        int detail;
         int lightCount, lightPositions, lightColors;
         int shadowMap, spotCount, lightViewProjection, spotPositions, spotDirections, spotColors, spotRange;
         int beamSpotCenter, beamSpotNormal, beamSpotColor;

@@ -67,6 +67,7 @@ uniform bool uTiled;
 uniform float uOpacity;
 uniform float uRoughness;
 uniform float uMetalness;
+uniform float uDetail;
 uniform int uLightCount;
 uniform vec4 uLightPositions[12];
 uniform vec4 uLightColors[12];
@@ -173,16 +174,16 @@ void main()
     bool lab = vPosition.z > -8.14;
     bool slab = lab && uTiled && normal.y>.8;
     bool facade = lab && uOpacity<1. && vPosition.x < -7.8;
-    if(lab && uEmission==0. && !facade){
+    if(lab && uEmission==0. && !facade && uDetail>.001){
         vec3 axis=abs(normal);
         vec2 st=axis.y>.7?vPosition.xz:(axis.x>.7?vPosition.zy:vPosition.xy);
         float detail=1.-smoothstep(.003,.027,length(fwidth(st)));
         float mottling=stone(st*2.)+.55*stone(st*9.)+.32*stone(st*32.);
         float fine=stone(st*137.)*detail;
-        color*=1.+.12*mottling+.16*fine;
-        roughness=clamp(roughness+.13*mottling+.19*fine,.13,.89);
+        color*=1.+.12*uDetail*mottling+.16*uDetail*fine;
+        roughness=clamp(roughness+(.13*mottling+.19*fine)*uDetail,.13,.89);
         vec3 bump=vec3(fine,stone(st*97.)*detail,mottling);
-        normal=normalize(normal+.044*(bump-normal*dot(normal,bump)));
+        normal=normalize(normal+.044*uDetail*(bump-normal*dot(normal,bump)));
     }
 
     vec3 lighting = color * mix(vec3(0.052, 0.058, 0.065), vec3(0.108, 0.12, 0.132),
@@ -554,6 +555,7 @@ void Renderer::initialize()
     boxUniforms_ = {boxUniform("uModel"), boxUniform("uNormalMatrix"), boxUniform("uViewProjection"),
                     boxUniform("uEye"), boxUniform("uColor"), boxUniform("uEmission"), boxUniform("uTiled"),
                     boxUniform("uOpacity"), boxUniform("uRoughness"), boxUniform("uMetalness"),
+                    boxUniform("uDetail"),
                     boxUniform("uLightCount"), boxUniform("uLightPositions[0]"), boxUniform("uLightColors[0]"),
                     boxUniform("uShadowMap"), boxUniform("uSpotCount"), boxUniform("uLightViewProjection[0]"),
                     boxUniform("uSpotPositions[0]"), boxUniform("uSpotDirections[0]"), boxUniform("uSpotColors[0]"),
@@ -688,7 +690,8 @@ void Renderer::drawShadowMap(const Scene& scene, const glm::mat4& lightViewProje
     drawPlayerParts(scene, [&](const glm::mat4& pose, const PlayerPart& part) {
         const auto model = glm::scale(pose, part.size);
         glUniformMatrix4fv(shadowUniforms_.model, 1, GL_FALSE, glm::value_ptr(model));
-        glDrawArrays(GL_TRIANGLES, cubeVertexCount + bevelVertexCount_, sphereVertexCount_);
+        glDrawArrays(GL_TRIANGLES, part.roundedBox ? cubeVertexCount : cubeVertexCount + bevelVertexCount_,
+                     part.roundedBox ? bevelVertexCount_ : sphereVertexCount_);
     });
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 }
@@ -849,6 +852,7 @@ void Renderer::drawView(const Scene& scene, const Lighting& lighting, const glm:
         glUniform1f(boxUniforms_.opacity, box.opacity);
         glUniform1f(boxUniforms_.roughness, box.roughness);
         glUniform1f(boxUniforms_.metalness, box.metalness);
+        glUniform1f(boxUniforms_.detail, box.detail);
         glm::vec3 mirrorFacing(0.0f);
         if (box.surface == Surface::Mirror) {
             const auto found = std::find(mirrorFaces.begin(), mirrorFaces.end(), &box);
@@ -878,8 +882,10 @@ void Renderer::drawView(const Scene& scene, const Lighting& lighting, const glm:
     drawPlayerParts(scene, [&](const glm::mat4& pose, const PlayerPart& part) {
         if (!firstPerson || part.lowerBody) {
             Box suit{{}, part.size, part.color};
-            suit.roughness = 0.74f;
-            drawMesh(suit, pose, cubeVertexCount + bevelVertexCount_, sphereVertexCount_);
+            suit.roughness = part.roughness;
+            suit.detail = 0.0f;
+            drawMesh(suit, pose, part.roundedBox ? cubeVertexCount : cubeVertexCount + bevelVertexCount_,
+                     part.roundedBox ? bevelVertexCount_ : sphereVertexCount_);
         }
     });
 
