@@ -1,5 +1,6 @@
 #include "scene.hpp"
 #include <algorithm>
+#include <cmath>
 
 #include <glm/geometric.hpp>
 #include <glm/trigonometric.hpp>
@@ -45,10 +46,12 @@ void lab::addDoor(Scene& scene, float x, float z, const DoorState& door)
     const glm::vec3 status = door.unlocked ? ice : amber;
     for (float side : {-1.0f, 1.0f}) {
         scene.boxes.push_back({{x + side * 1.47f, 1.65f, z + 0.28f}, {0.22f, 3.3f, 0.54f}, metal});
+        scene.boxes.back().material=Material::Aluminium;
         scene.boxes.push_back({{x + side * 1.51f, 1.50f, z + 0.58f}, {0.065f, 2.53f, 0.065f}, status, 0, 1.6f});
         const float panelX = x + side * (0.68f + 1.38f * door.opening);
         scene.boxes.push_back({{panelX, 1.47f, z}, {1.36f, 2.94f, 0.23f}, dark});
         scene.boxes.push_back({{panelX, 1.47f, z + 0.095f}, {1.27f, 2.76f, 0.08f}, cladding});
+        scene.boxes.back().material=Material::Coating;
     }
     scene.boxes.push_back({{x, 3.24f, z + 0.30f}, {3.15f, 0.33f, 0.57f}, metal});
     scene.boxes.push_back({{x, 3.25f, z + 0.61f}, {1.68f, 0.085f, 0.04f}, status, 0, 1.45f});
@@ -62,17 +65,20 @@ Scene lab::makeScene(const Setup& setup)
     constexpr vec3 white{0.84f, 0.91f, 1.0f};
     constexpr vec3 warmWhite{1.0f, 0.90f, 0.73f};
     const vec3 exitStatus = setup.reflectionDoor.unlocked ? ice : amber;
-    const float mirrorYaw = setup.mirrorYaw;
+    const float mirrorYaw = glm::radians(setup.optics[Control::Mirror]);
 
     Scene scene;
     scene.player = setup.player;
     scene.powerTime = setup.powerTime;
     scene.spotLights.push_back({{{-2.85f, 4.50f, 2.76f}, warmWhite, 45.0f, 15.0f},
                       {0.45f, 0.55f, -1.55f}, glm::radians(30.0f), glm::radians(48.0f)});
-    scene.boxes.reserve(440);
+    scene.boxes.reserve(600);
+    scene.details.reserve(2100);
     auto box = [&](vec3 center, vec3 size, vec3 color, float yaw = 0.0f,
                    float emission = 0.0f, bool tiled = false) -> Box& {
         scene.boxes.push_back({center, size, color, yaw, emission, tiled});
+        scene.boxes.back().material=color==metal?Material::Aluminium:color==cladding?Material::Plaster:
+                                    color==dark?Material::Polymer:Material::Coating;
         return scene.boxes.back();
     };
 
@@ -84,6 +90,7 @@ Scene lab::makeScene(const Setup& setup)
         if (side < 0) {
             // The sealed facade remains a physical boundary for players and puzzle rays.
             auto& window = box({-7.94f, 2.5f, 0}, {.06f, 5, 16.4f}, {.21f,.29f,.47f});
+            window.material=Material::Glazing;
             window.opacity = .055f;
             window.roughness = .07f;
             for (int i=-3; i<=3; ++i) {
@@ -160,26 +167,31 @@ Scene lab::makeScene(const Setup& setup)
     constexpr float laneZ = -0.30f;
     constexpr float mirrorX = 0.40f;
     pedestal(-5.28f, laneZ, amber);
+    const auto emitter=scene.boxes.size();
     box({-5.28f, 1.11f, laneZ}, {0.95f, 0.77f, 0.68f}, dark);
     box({-5.09f, opticalY, laneZ}, {0.83f, 0.43f, 0.57f}, metal).bevel = true;
     box({-4.65f, opticalY, laneZ}, {0.06f, 0.24f, 0.35f}, ice, 0, 2.2f);
     box({-5.30f, opticalY + 0.24f, laneZ}, {0.30f, 0.07f, 0.31f}, amber, 0, 0.9f);
 
+    for(auto i=emitter;i<scene.boxes.size();++i) scene.boxes[i].mesh=Mesh::Hidden;
     const auto mirrorBase = scene.boxes.size();
     pedestal(mirrorX, laneZ, ice);
     box({mirrorX, 0.94f, laneZ}, {0.42f, 0.39f, 0.42f}, dark);
+    scene.boxes.back().mesh=Mesh::Hidden;
     addMirrorHead(scene, {mirrorX, opticalY, laneZ}, mirrorYaw);
     for (std::size_t i = mirrorBase; i < scene.boxes.size(); ++i) {
         scene.boxes[i].control = Control::Mirror;
     }
 
     constexpr float receiverZ = -6.36f;
-    const auto receiverIndicator = pedestal(mirrorX, receiverZ, amber);
-    box({mirrorX, 1.11f, receiverZ}, {0.71f, 0.75f, 0.74f}, frame);
-    box({mirrorX, opticalY, receiverZ + 0.31f}, {0.94f, 0.60f, 0.34f}, metal).bevel = true;
-    box({mirrorX, opticalY, receiverZ + 0.50f}, {0.71f, 0.39f, 0.06f}, dark);
-    box({mirrorX, opticalY, receiverZ + 0.54f}, {0.33f, 0.23f, 0.04f}, amber, 0, 0.55f);
+    const float lensX=mirrorX-1.41421356f*mirrorFaceOffset;
+    const auto receiverIndicator = pedestal(lensX, receiverZ, amber);
+    box({lensX, 1.11f, receiverZ}, {0.71f, 0.75f, 0.74f}, frame);
+    box({lensX, opticalY, receiverZ + 0.31f}, {0.94f, 0.60f, 0.34f}, metal).bevel = true;
+    box({lensX, opticalY, receiverZ + 0.50f}, {0.71f, 0.39f, 0.06f}, dark).mesh=Mesh::Hidden;
+    box({lensX, opticalY, receiverZ + 0.54f}, {0.33f, 0.23f, 0.04f}, amber, 0, 0.55f);
     const auto receiverLens = scene.boxes.size() - 1;
+    scene.boxes[receiverLens].mesh=Mesh::Hidden;
     scene.boxes[receiverLens].surface = Surface::Receiver;
 
     for (float x : {-6.1f, -4.2f, 5.6f}) {
@@ -188,11 +200,40 @@ Scene lab::makeScene(const Setup& setup)
         box({x, 0.57f, -4.44f}, {0.86f, 0.07f, 0.035f}, amber, 0, 0.75f);
     }
 
+    furnishLab(scene);
     if (setup.blockerPresent) {
         scene.boxes.push_back(testBlocker());
     }
     const auto hit = traceBeam(scene, {-4.61f, opticalY, laneZ}, {1, 0, 0}, ice);
     scene.receiverActive = hit && hit->boxIndex == receiverLens && hit->normal.z > 0.99f;
+    // A dashed normal provides a geometric reference without adding ray blockers.
+    scene.incidenceAngle=glm::degrees(std::acos(-mirrorNormal(mirrorYaw).x));
+    if(scene.beams.size()>1){
+        auto& reflected=scene.beams[1];
+        auto ray=glm::normalize(reflected.end-reflected.start);
+        if(ray.z<-.001f){
+            float t=(receiverZ+.56f-reflected.start.z)/ray.z;
+            auto point=reflected.start+t*ray;
+            if(glm::distance(reflected.start,reflected.end)+.55f>=t)
+                scene.alignment=std::clamp(1.f-std::abs(point.x-lensX)/3.f,0.f,1.f);
+        }
+        if(setup.showNormal){
+            for(int i=0;i<11;++i){
+                vec3 p=reflected.start+mirrorNormal(mirrorYaw)*(.18f+i*.19f);
+                scene.details.push_back({p,{.109f,.025f,.025f},amber,mirrorYaw,1.65f});
+            }
+        }
+    }
+    for(int j=0;j<9;++j){
+        bool lit=scene.alignment>=(j+1)/10.f;
+        scene.details.push_back({{lensX+(j-4)*.105f,2.05f,receiverZ+.4f},
+            {.077f,.064f,.07f},lit?ice:frame,0,lit?1.7f:.04f});
+    }
+    for(int j=0;j<11;++j){
+        float t=j*.09f;
+        scene.details.push_back({{4.38f-3.84f*t,.009f,6.5f-5.12f*t},
+            {.067f,.013f,.27f},ice,.644f,setup.reflectionDoor.unlocked?.05f:1.2f});
+    }
     const vec3 receiverStatus = scene.receiverActive ? ice : amber;
     scene.boxes[receiverIndicator].color = receiverStatus;
     scene.boxes[receiverLens].color = receiverStatus;
@@ -216,5 +257,11 @@ Scene lab::makeScene(const Setup& setup)
         strip.blocksMovement=false;
     }
     appendFilterRoom(scene, setup);
+    instrumentDetails(scene);
+    scene.prismStart=scene.beams.size();
+    if(setup.filterDoor.unlocked) appendPrismRoom(scene,setup);
+    scene.coreStart=scene.beams.size();
+    if(setup.prismDoor.unlocked) appendCoreRoom(scene,setup);
+    buildStructure(scene,setup);
     return scene;
 }

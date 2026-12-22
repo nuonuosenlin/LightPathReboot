@@ -2,7 +2,7 @@
 
 #include "scene.hpp"
 
-enum class Area { Reflection, Observation, Filter };
+enum class Area { Reflection, Observation, Filter, Prism, Core };
 
 class Laboratory {
 public:
@@ -12,16 +12,27 @@ public:
     glm::vec3 eye() const { return eye_; }
     bool reflectionUnlocked() const { return setup_.reflectionDoor.unlocked; }
     bool filterUnlocked() const { return setup_.filterDoor.unlocked; }
+    bool prismUnlocked() const { return setup_.prismDoor.unlocked; }
+    const lab::Optics& optics() const { return setup_.optics; }
+    Control active() const { return active_; }
+    bool snapped() const { return snapped_; }
+    bool moving() const { return active_!=Control::None && setup_.optics[active_]!=target_; }
+    bool beginAdjustment(glm::vec3 direction);
+    void adjust(float dragFraction, float wheel, bool held);
+    void resetDevice();
+    void finishAdjustment();
+    void startPrism();
+    void startCore();
+    bool transfer(int channel, glm::vec3 direction);
     bool completed() const { return completed_; }
     bool blockerPresent() const { return setup_.blockerPresent; }
-    glm::vec3 rgb() const { return setup_.rgb; }
-    void setRGB(glm::vec3 rgb);
+    lab::Rack rack() const { return area()==Area::Core?setup_.blueFilters:setup_.filters; }
+    bool changePlate(int index,glm::vec3 direction);
     Area area() const;
 
     void reset();
     void move(glm::vec3 displacement, float heading = 0.0f);
     Control aimedControl(glm::vec3 direction) const;
-    bool interact(glm::vec3 direction);
     void toggleBlocker();
     void updateDoors(float seconds);
 
@@ -30,9 +41,11 @@ private:
     lab::Setup setup_;
     glm::vec3 eye_{};
     float heading_ = 0.0f;
-    std::size_t mirrorStep_ = 0;
-    std::size_t relayStep_ = 0;
-    std::size_t filterMirrorStep_ = 0;
+    float walkPhase_ = 0, stride_ = 0;
+    bool walked_ = false;
+    Control active_=Control::None;
+    float raw_=0, target_=0;
+    bool snapped_=false, dragging_=false;
     bool completed_ = false;
 
     void refreshScene();

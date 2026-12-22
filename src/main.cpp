@@ -1,6 +1,9 @@
 #include "laboratory.hpp"
 #include "renderer.hpp"
+#include "story.hpp"
+#include "sound.hpp"
 #include "spectrum_panel.hpp"
+#include "hud.hpp"
 
 #include <glad/gl.h>
 #include <GLFW/glfw3.h>
@@ -8,6 +11,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/trigonometric.hpp>
 #include <algorithm>
+#include <cstdlib>
 #include <fstream>
 #include <filesystem>
 #include <iostream>
@@ -21,12 +25,18 @@ constexpr glm::vec3 up{0, 1, 0};
 
 struct Capture {
     std::string path;
+    Control dial=Control::None;
     Area view = Area::Reflection;
     FilterColor filter = FilterColor::Clear;
     int mirrorCloseup = 0;
-    bool windowView = false;
-    bool streetView = false;
+    bool emitterView=false, receiverView=false, impact=false, axial=false;
+    bool prismClose=false, guideView=false, slitView=false, startPrism=false, startCore=false, coreClose=false;
+    bool windowView = false, hall=false, well=false, bench=false, samples=false;
+    bool deskDetail=false, lockDetail=false;
+    bool streetView = false, harbor=false, gate=false, overhead=false, hatch=false;
     float elapsed = -1.f;
+    float ending=-1;
+    bool sequence=false, record=false, help=false;
     bool panel = false;
     bool benchmark = false;
     bool hd = false;
@@ -68,6 +78,36 @@ struct Camera {
 // Fixed overhead view keeps the receiver clear of the sliders without moving the player.
 constexpr glm::vec3 monitorEye{1.05f, 3.15f, -21.16f};
 const Camera monitorCamera{-38.f,-16.f};
+constexpr glm::vec3 coreEye{6.72f,4.72f,-54.02f};
+const Camera coreCamera{-111.f,-20.f};
+constexpr glm::vec3 galleryEye{6.67f,4.53f,-36.53f};
+constexpr glm::vec3 guideEye{8.18f,3.05f,-49.76f};
+const Camera guideCamera{150.f,-22.f};
+const Camera galleryCamera{-114.f,-18.5f};
+
+struct View {
+    glm::vec3 eye;
+    Camera camera;
+};
+
+View workView(Control c){
+    switch(c){
+    case Control::GreenSlit: return {{7.24f,2.33f,-66.77f},{-179.f,-21.f}};
+    case Control::GreenPrism: return {{6.14f,4.13f,-62.72f},{-88.f,-31.f}};
+    case Control::Green: return {{.87f,4.35f,-68.53f},{44.f,-25.f}};
+    case Control::BlueFilter: return {{5.33f,3.44f,-60.38f},{-34.f,-23.f}};
+    case Control::Red: return {{-3.71f,4.18f,-57.35f},{-47.f,-25.f}};
+    case Control::RedRelay: return {{-3.72f,4.08f,-60.f},{-54.f,-25.f}};
+    case Control::Blue: return {{10.24f,4.22f,-57.43f},{-135.f,-27.f}};
+    case Control::Mirror: return {{4.48f,4.15f,2.46f},{-133.f,-21.f}};
+    case Control::Relay: return {{5.83f,3.97f,-21.38f},{-146.f,-25.f}};
+    case Control::FilterMirror: return {{.43f,3.08f,-21.22f},{-54.f,-19.f}};
+    case Control::Prism: return {galleryEye,galleryCamera};
+    case Control::Slit: return {{1.32f,2.48f,-42.55f},{-42.f,-13.f}};
+    case Control::Guide: return {guideEye,guideCamera};
+    default: return {coreEye,coreCamera};
+    }
+}
 
 void drawFrame(Renderer& renderer, const Scene& scene, glm::vec3 eye,
                const Camera& camera, int width, int height, float time = 0)
@@ -77,29 +117,21 @@ void drawFrame(Renderer& renderer, const Scene& scene, glm::vec3 eye,
     renderer.draw(scene, projection * view, eye, width, height, time);
 }
 
-void drawCrosshair(int width, int height, bool canRotate)
-{
-    if (width < 18 || height < 18) {
-        return;
+void finale(Renderer& renderer,const Scene& scene,int w,int h,float t){
+    int shot=std::min(3,int(t/3));
+    float elapsed=t-3*shot, duration=shot==3?4:3;
+    float u=glm::smoothstep(0.f,duration,elapsed);
+    View v;
+    switch(shot){
+    case 0: v={{5.1f-.77f*u,2.12f+.62f*u,-58.95f+.56f*u},{-125.f+15*u,-6.f+21*u}}; break;
+    case 1: v={{.72f+1.18f*u,1.77f+.94f*u,-54.06f-.89f*u},{-72.f-7*u,12.5f-6*u}}; break;
+    case 2: v={{3.38f,lab::eyeHeight,-10.25f-3.6f*u},{-123.f-39*u,-4.f}}; break;
+    default:v={{-5.5f-1.4f*u,lab::eyeHeight+.23f*u,2.2f},{-157.f-11*u,-3.f-9*u}}; break;
     }
-    const int x = width / 2;
-    const int y = height / 2;
-    glEnable(GL_SCISSOR_TEST);
-    auto drawBar = [](int left, int bottom, int barWidth, int barHeight) {
-        glScissor(left, bottom, barWidth, barHeight);
-        glClear(GL_COLOR_BUFFER_BIT);
-    };
-    glClearColor(0.05f, 0.09f, 0.12f, 1.0f);
-    drawBar(x - 8, y - 2, 16, 4);
-    drawBar(x - 2, y - 8, 4, 16);
-    if (canRotate) {
-        glClearColor(0.22f, 0.9f, 0.96f, 1.0f);
-    } else {
-        glClearColor(0.88f, 0.93f, 0.96f, 1.0f);
-    }
-    drawBar(x - 7, y - 1, 14, 2);
-    drawBar(x - 1, y - 7, 2, 14);
-    glDisable(GL_SCISSOR_TEST);
+    renderer.grid=glm::smoothstep(6.f,11.f,t);
+    drawFrame(renderer,scene,v.eye,v.camera,w,h,t);
+    float edge=std::min(elapsed,duration-elapsed);
+    renderer.caption(w,h,7+shot,glm::smoothstep(.15f,.51f,edge),true,1-glm::smoothstep(0.f,.21f,edge));
 }
 
 void captureFrame(const std::string& path, int width, int height)
@@ -127,51 +159,22 @@ bool pressed(GLFWwindow* window, int key, bool& wasDown)
     return justPressed;
 }
 
-std::string windowTitle(const Laboratory& game, Control control)
-{
-    std::string title = u8"光路重启 — ";
-    if (game.completed()) {
-        title += u8"两关通关";
-    } else if (game.area() == Area::Filter) {
-        if (game.filterUnlocked()) {
-            title += u8"最终出口已解锁，请穿过门洞";
-        } else if (control == Control::Relay) {
-            title += u8"按 E 转动一号镜，将白光引向二号镜";
-        } else if (control == Control::FilterMirror) {
-            title += u8"按 E 转镜，将白光引向滤片";
-        } else if (control == Control::Filter) {
-            title += u8"按 E 打开 RGB 调色台";
-        } else if (game.scene().filterSpot) {
-            title += u8"光路已对准，靠近滤片调色";
-        } else {
-            title += u8"沿白光依次校准一号镜、二号镜和滤片";
-        }
-
-        title += u8" / 目标 琥珀色";
-    } else if (game.area() == Area::Observation) {
-        title += u8"高空连廊   沿灯带前进，从 02 号门右侧进入光谱实验室";
-    } else if (control == Control::Mirror) {
-        title += u8"按 E 转动镜面";
-    } else if (game.reflectionUnlocked()) {
-        title += u8"反射关出口已解锁，请进入高空连廊";
-    } else {
-        title += u8"走近并瞄准镜台，让光束照到接收器";
-    }
-    title += u8"   左键捕获视角 / WASD 移动 / R 重置";
-    if (game.blockerPresent()) {
-        title += u8"   F2 移除测试挡板";
-    }
-    return title;
-}
-
 void run(GLFWwindow* window, const Capture& capture, const std::filesystem::path& root)
 {
     Renderer renderer;
     renderer.initialize(root / "assets" / "materials");
+    Hud hud(root/"assets");
     Camera camera;
     Laboratory game;
     glEnable(GL_MULTISAMPLE);
 
+    if(capture.startCore){
+        game.startCore();
+        camera={-70.f,6.f};
+    }else if(capture.startPrism){
+        game.startPrism();
+        camera={-115.f,-6.f};
+    }
     if (!capture.path.empty()) {
         int width = 0;
         int height = 0;
@@ -181,22 +184,99 @@ void run(GLFWwindow* window, const Capture& capture, const std::filesystem::path
         }
         lab::Setup setup;
         const bool firstSolved = capture.solved || capture.view != Area::Reflection || capture.mirrorCloseup != 0;
-        setup.mirrorYaw = glm::radians(firstSolved ? lab::solutionAngleDegrees : lab::solutionAngleDefault);
-        setup.filterMirrorYaw = glm::radians(capture.unaligned ? lab::filterMirrorDefaultDegrees
-                                                              : lab::filterMirrorSolutionDegrees);
+        auto& optics=setup.optics;
+        if(firstSolved) optics[Control::Mirror]=lab::solutionAngleDegrees;
+        if(!capture.unaligned || capture.view==Area::Prism || capture.view==Area::Core)
+            optics[Control::FilterMirror]=lab::filterMirrorSolutionDegrees;
         setup.blockerPresent = capture.blocker;
-        setup.relayYaw = glm::radians(lab::solutionAngleDegrees);
-        if(capture.filter==FilterColor::Amber) setup.rgb=lab::amberTarget;
-        if(capture.filter==FilterColor::Blue) setup.rgb={.1f,.4f,.94f};
+        optics[Control::Relay]=lab::solutionAngleDegrees;
+        if(capture.filter==FilterColor::Amber) setup.filters=lab::amberPair;
+        if(capture.filter==FilterColor::Blue) setup.filters=lab::bluePair;
 
         glm::vec3 eye = game.eye();
-        if (capture.streetView) {
+        if(capture.view==Area::Core){
+            setup.filters=lab::amberPair;
+            optics[Control::Prism]=40;
+            optics[Control::Slit]=optics[Control::Guide]=0;
+            setup.reflectionDoor=setup.filterDoor=setup.prismDoor={1,true};
+            setup.powerTime=lab::sunsetDuration;
+            if(capture.solved){
+                if(!capture.unaligned) optics[Control::Red]=-135;
+                optics[Control::RedRelay]=135;
+                optics[Control::GreenPrism]=40;
+                optics[Control::GreenSlit]=optics[Control::Green]=0;
+                setup.blueFilters=lab::bluePair;
+                optics[Control::Blue]=-45;
+                setup.power=glm::ivec3(3);
+                if(!capture.playerBlocks && !capture.unaligned) setup.charge=setup.reboot=1;
+            }
+            eye=capture.startCore?game.eye():capture.coreClose?glm::vec3(5.1f,2.12f,-58.95f):coreEye;
+            camera=capture.startCore?camera:capture.coreClose?Camera{-125.f,-6.f}:coreCamera;
+            if(capture.hall){eye={.72f,1.77f,-54.06f}; camera={-72.f,12.5f};}
+            if(capture.well){eye={5.14f,2.53f,-59.79f}; camera={-136.f,-42.f};}
+        }else if(capture.view==Area::Prism){
+            setup.filters=lab::amberPair;
+            setup.filterDoor={1,true};
+            if(capture.solved){
+                optics[Control::Prism]=40;
+                optics[Control::Slit]=0;
+                if(!capture.unaligned) optics[Control::Guide]=0;
+            }
+            setup.powerTime=lab::sunsetDuration;
+            eye=capture.prismClose?glm::vec3(-1.86f,2.52f,-39.36f):galleryEye;
+            camera=capture.prismClose?Camera{-40.f,-22.f}:galleryCamera;
+            if(capture.guideView){
+                eye=guideEye;
+                camera=guideCamera;
+            }else if(capture.slitView){
+                eye={1.32f,2.48f,-42.55f};
+                camera={-42.f,-13.f};
+            }else if(capture.startPrism){
+                eye=game.eye();
+                camera={-115.f,-6.f};
+                setup.player=PlayerPose{eye,camera.heading()};
+            }
+        }else if(capture.deskDetail){
+            eye={-2.66f,1.36f,4.93f};
+            camera={-126.f,-23.f};
+        }else if(capture.lockDetail){
+            eye={2.66f,1.49f,-7.28f};
+            camera={-61.f,-9.f};
+        }else if(capture.gate){
+            eye={1.23f,1.62f,-4.03f};
+            camera={-65.f,0.f};
+        }else if(capture.overhead){
+            eye={4.34f,1.62f,5.21f};
+            camera={-122.f,23.f};
+        }else if(capture.hatch){
+            eye={4.75f,1.62f,-.94f};
+            camera={21.f,11.f};
+        } else if(capture.bench){
+            eye={-1.85f,1.67f,5.73f};
+            camera={-132.f,-10.f};
+        } else if(capture.samples){
+            eye={3.36f,1.83f,-28.55f};
+            camera={-133.f,0.f};
+        } else if(capture.impact){
+            eye={3.69f,1.57f,-26.38f};
+            camera={49.f,-9.f};
+            setup.player=PlayerPose{{4.72f,lab::eyeHeight,-25.15f},glm::radians(90.f)};
+        } else if(capture.axial){
+            eye={-2.4f,1.44f,-.3f};
+            camera={180.f,0.f};
+        } else if (capture.emitterView || capture.receiverView) {
+            const auto target=capture.emitterView ? glm::vec3(-5.12f,1.30f,-.30f) : glm::vec3(.4f,1.34f,-5.81f);
+            eye=target+(capture.emitterView?glm::vec3(1.35f,.47f,1.24f):glm::vec3(-.72f,.28f,1.69f));
+            const auto dir=glm::normalize(target-eye);
+            camera={glm::degrees(glm::atan(dir.z,dir.x)),glm::degrees(glm::asin(dir.y))};
+        } else if (capture.streetView) {
             eye={-7.50f,lab::eyeHeight,1.54f};
             camera={-145.f,-57.f};
         } else if (capture.windowView) {
             eye = {-5.5f, lab::eyeHeight, 2.2f};
             camera.yaw = -160.0f;
-            camera.pitch = 2.0f;
+            camera.pitch = capture.harbor?-10.f:2.0f;
+            if(capture.harbor){eye.x=-7.45f;camera.yaw=-163.f;}
         } else if (capture.mirrorCloseup != 0) {
             eye = capture.mirrorCloseup == 1
                 ? glm::vec3{-1.37f, lab::eyeHeight, -1.97f}
@@ -212,23 +292,59 @@ void run(GLFWwindow* window, const Capture& capture, const std::filesystem::path
             eye = capture.panel ? monitorEye : glm::vec3{8.5f,3.1f,-21.28f};
             camera = capture.panel ? monitorCamera : Camera{-145.f,-15.f};
         }
-        if (capture.playerBlocks) {
+        if(capture.playerBlocks && capture.view==Area::Core){
+            setup.player=PlayerPose{{.7f,lab::eyeHeight,-61.7f},0};
+        }else if(capture.playerBlocks && capture.view==Area::Prism){
+            setup.player=PlayerPose{{5.31f,lab::eyeHeight,-46.13f},glm::radians(50.f)};
+        } else if (capture.playerBlocks) {
             setup.player = PlayerPose{capture.view == Area::Reflection
                 ? glm::vec3{0.31f, lab::eyeHeight, -3.1f}
                 : glm::vec3{4.72f, lab::eyeHeight, -25.15f}, glm::radians(15.0f)};
         }
+        setup.showNormal=capture.dial==Control::Mirror;
+        if(capture.dial!=Control::None){
+            auto v=workView(capture.dial);
+            eye=v.eye;
+            camera=v.camera;
+        }
         Scene scene = lab::makeScene(setup);
         if (scene.receiverActive) {
             setup.powerTime = capture.elapsed >= 0 ? capture.elapsed :
-                (capture.view == Area::Observation ? 15.f : capture.view == Area::Filter ? lab::sunsetDuration : 4.5f);
+                (capture.view == Area::Observation ? 15.f : capture.view != Area::Reflection ? lab::sunsetDuration : 4.5f);
             setup.reflectionDoor = {std::clamp((setup.powerTime-.85f)*1.4f,0.f,1.f), true};
+            if(scene.prismActive()) setup.prismDoor={1,true};
             if (scene.filterReceiverActive) {
                 setup.filterDoor = {1.0f, true};
             }
             scene = lab::makeScene(setup);
         }
+        if(capture.ending>=0){
+            for(int i=0;i<(capture.sequence?312:1);++i){
+                float t=capture.ending+i/24.f;
+                setup.reboot=std::min(t/3,1.f);
+                if(i==0 || t<=3) scene=lab::makeScene(setup);
+                finale(renderer,scene,width,height,t);
+                captureFrame(capture.sequence?capture.path+std::to_string(i)+".ppm":capture.path,width,height);
+                if(glGetError()!=GL_NO_ERROR) throw std::runtime_error("Ending capture failed");
+            }
+            return;
+        }
         drawFrame(renderer, scene, eye, camera, width, height);
-        if(capture.panel) SpectrumPanel{}.draw(width,height,setup.rgb,scene.filterSpot.has_value(),scene.filterReceiverActive);
+        if(capture.record) renderer.caption(width,height,int(capture.view),1,false,0);
+        if(capture.panel || capture.dial!=Control::None){
+            Interface ui{scene,optics,capture.view};
+            ui.tuning=capture.dial==Control::BlueFilter || (capture.panel && capture.view==Area::Filter && capture.dial==Control::None);
+            ui.rack=capture.view==Area::Core?setup.blueFilters:setup.filters;
+            ui.active=ui.tuning?Control::None:capture.dial;
+            ui.open=capture.view==Area::Reflection?setup.reflectionDoor.unlocked:
+                    capture.view==Area::Filter?setup.filterDoor.unlocked:capture.view==Area::Prism?setup.prismDoor.unlocked:false;
+            ui.eye=eye;
+            ui.forward=camera.forward();
+            ui.help=capture.help;
+            ui.record=capture.record;
+            ui.looking=!capture.record;
+            hud.draw(width,height,ui);
+        }
         if(capture.benchmark){
             for(int i=0;i<10;++i) drawFrame(renderer,scene,eye,camera,width,height,i*.016f);
             glFinish();
@@ -246,7 +362,20 @@ void run(GLFWwindow* window, const Capture& capture, const std::filesystem::path
         return;
     }
 
-    SpectrumPanel panel;
+    sound::Player audio;
+    Story story;
+    bool muteDown=false,replayDown=false,skipDown=false,muted=false;
+    bool lessDown=false,moreDown=false;
+    int volume=8;
+    double scroll=0;
+    glfwSetWindowUserPointer(window,&scroll);
+    glfwSetScrollCallback(window,[](GLFWwindow* w,double,double y){
+        *static_cast<double*>(glfwGetWindowUserPointer(w))+=y;
+    });
+    bool resetDeviceDown=false;
+    bool powerKeys[3]{};
+    bool plateKeys[5]{};
+    bool guide=true,guideDown=false;
     bool tuning = false;
     bool looking = false;
     bool mouseWasDown = false;
@@ -273,53 +402,118 @@ void run(GLFWwindow* window, const Capture& capture, const std::filesystem::path
             glfwSetInputMode(window,GLFW_CURSOR,active?GLFW_CURSOR_DISABLED:GLFW_CURSOR_NORMAL);
             glfwGetCursorPos(window,&lastX,&lastY);
         };
-        if(tuning){
-            if(escape || interact || glfwGetKey(window,GLFW_KEY_ENTER)==GLFW_PRESS){
+        bool resetDevice=pressed(window,GLFW_KEY_X,resetDeviceDown);
+        const bool focused=glfwGetWindowAttrib(window,GLFW_FOCUSED)==GLFW_TRUE;
+        if(pressed(window,GLFW_KEY_M,muteDown)) muted=!muted;
+        if(pressed(window,GLFW_KEY_MINUS,lessDown)) volume=std::max(0,volume-1);
+        if(pressed(window,GLFW_KEY_EQUAL,moreDown)){ volume=std::min(10,volume+1); muted=false; }
+        bool replay=pressed(window,GLFW_KEY_F9,replayDown);
+        bool skip=pressed(window,GLFW_KEY_SPACE,skipDown) || escape;
+        bool wasPlaying=story.running();
+        bool help=focused && !wasPlaying && glfwGetKey(window,GLFW_KEY_F1)==GLFW_PRESS;
+        if(pressed(window,GLFW_KEY_H,guideDown)) guide=!guide;
+        int hover=-1;
+        if(help){
+            glfwGetCursorPos(window,&lastX,&lastY);
+        }else if(wasPlaying){
+            if(escape) captureMouse(false);
+        }else if(game.active()!=Control::None){
+            if(interact || escape || !focused || glfwGetKey(window,GLFW_KEY_ENTER)==GLFW_PRESS){
+                game.finishAdjustment();
+                captureMouse(focused && !escape);
+            }else{
+                double x,y;
+                int w,h;
+                glfwGetCursorPos(window,&x,&y);
+                glfwGetWindowSize(window,&w,&h);
+                float drag=mouseDown && !click ? float(x-lastX)/std::max(1,w)*2.f:0.f;
+                game.adjust(drag,float(scroll),mouseDown);
+                if(resetDevice) game.resetDevice();
+            }
+        }else if(tuning){
+            if(!focused || escape || interact || glfwGetKey(window,GLFW_KEY_ENTER)==GLFW_PRESS){
                 tuning=false;
-                panel.drag=-1;
-                captureMouse(!escape);
+                captureMouse(focused && !escape);
             } else {
                 double x,y;
                 int w,h;
                 glfwGetCursorPos(window,&x,&y);
                 glfwGetWindowSize(window,&w,&h);
-                game.setRGB(panel.update(w,h,x,y,click,mouseDown,game.rgb()));
-                if(glfwGetKey(window,GLFW_KEY_C)==GLFW_PRESS) game.setRGB(glm::vec3(1));
+                hover=SpectrumPanel::plateAt(w,h,x,y);
+                int plate=click?hover:-1;
+                for(int i=0;i<5;++i)
+                    if(pressed(window,GLFW_KEY_1+i,plateKeys[i])) plate=i;
+                if(plate>=0) game.changePlate(plate,camera.forward());
+                if(glfwGetKey(window,GLFW_KEY_C)==GLFW_PRESS && game.rack()) game.changePlate(-1,camera.forward());
             }
-        } else if(interact && game.aimedControl(camera.forward())==Control::Filter){
+        } else if(interact && (game.aimedControl(camera.forward())==Control::Filter ||
+                               (game.aimedControl(camera.forward())==Control::BlueFilter && game.scene().charge<1))){
             tuning=true;
             captureMouse(false);
         } else {
-            if(interact) game.interact(camera.forward());
-            if(escape) captureMouse(false);
+            if(interact && game.beginAdjustment(camera.forward())) captureMouse(true);
+            else if(escape) captureMouse(false);
             else if(!looking && click) captureMouse(true);
         }
-        if (looking) {
+        scroll=0;
+        // Inspection preserves both the body and the real interaction ray.
+        for(int i=0;i<3;++i)
+            if(pressed(window,GLFW_KEY_1+i,powerKeys[i]) && game.area()==Area::Core && looking && !wasPlaying && !help)
+                game.transfer(i,camera.forward());
+        bool overview=game.active()==Control::None && !tuning && (game.area()==Area::Prism || game.area()==Area::Core) &&
+                      glfwGetKey(window,GLFW_KEY_TAB)==GLFW_PRESS;
+        if (looking && !help) {
             double x = 0, y = 0;
             glfwGetCursorPos(window, &x, &y);
-            camera.yaw += static_cast<float>(x - lastX) * 0.13f;
-            camera.pitch = std::clamp(camera.pitch - static_cast<float>(y - lastY) * 0.13f, -85.0f, 85.0f);
+            if(!wasPlaying && !overview && game.active()==Control::None){
+                camera.yaw += static_cast<float>(x - lastX) * 0.13f;
+                camera.pitch = std::clamp(camera.pitch - static_cast<float>(y - lastY) * 0.13f, -85.0f, 85.0f);
+            }
             lastX = x;
             lastY = y;
         }
-        if (!tuning && glfwGetWindowAttrib(window, GLFW_FOCUSED) == GLFW_TRUE) {
+        if (!help && !wasPlaying && !tuning && !overview && game.active()==Control::None && focused) {
             game.move(camera.movement(window, dt), camera.heading());
         }
-        if (pressed(window, GLFW_KEY_R, resetWasDown)) {
+        bool reset=pressed(window, GLFW_KEY_R, resetWasDown) && !help;
+        if (reset) {
+            if(tuning) captureMouse(focused);
+            story={};
+            replay=false;
             tuning=false;
-            panel.drag=-1;
-            camera = Camera{};
-            game.reset();
+            overview=false;
+            if(capture.startCore){
+                camera={-70.f,6.f};
+                game.startCore();
+            }else if(capture.startPrism){
+                camera={-115.f,-6.f};
+                game.startPrism();
+            }else{
+                camera=Camera{};
+                game.reset();
+            }
         }
 
-        if (pressed(window, GLFW_KEY_F2, blockerWasDown)) {
+        if (pressed(window, GLFW_KEY_F2, blockerWasDown) && !wasPlaying) {
             game.toggleBlocker();
         }
         for(std::size_t i=0;i<effectKeys.size();++i)
             if(pressed(window,GLFW_KEY_F3+int(i),effectKeys[i])) renderer.effects[i]=!renderer.effects[i];
-        game.updateDoors(dt);
+        game.updateDoors(focused && !help?dt:0.f);
+        if(tuning && game.area()==Area::Core && game.scene().charge>=1){
+            tuning=false;
+            captureMouse(true);
+        }
+        story.update(focused && !help?dt:0.f,game.area(),game.eye(),game.scene().charge>=1,game.completed(),skip,replay && !help);
+        if(story.running() && !wasPlaying){
+            if(game.active()!=Control::None) game.finishAdjustment();
+            if(tuning){ tuning=false; captureMouse(focused); }
+        }
+        audio.update(sound::listen(game,camera.forward()),focused && !muted?volume*.1f:0.f,
+                     focused?story.film:-1.f,reset);
+        renderer.grid=game.completed()?1.f:0.f;
         const Control control = game.aimedControl(camera.forward());
-        std::string title = tuning ? u8"光谱实验室   拖动 RGB 滑块匹配琥珀色，短线标出目标值   E 完成 / C 清空 / Esc 退出面板" : windowTitle(game, control);
+        std::string title=story.running()?u8"光路重启    夜班尾声     空格跳过":u8"光路重启";
         if (title != lastTitle) {
             glfwSetWindowTitle(window, title.c_str());
             lastTitle = title;
@@ -329,15 +523,50 @@ void run(GLFWwindow* window, const Capture& capture, const std::filesystem::path
         int height = 0;
         glfwGetFramebufferSize(window, &width, &height);
         if (width > 0 && height > 0) {
-            drawFrame(renderer, game.scene(), tuning ? monitorEye : game.eye(),
-                      tuning ? monitorCamera : camera, width, height, static_cast<float>(now));
-            if(tuning) panel.draw(width,height,game.rgb(),game.scene().filterSpot.has_value(),game.scene().filterReceiverActive);
-            else drawCrosshair(width, height, control != Control::None);
+            if(story.running()){
+                finale(renderer,game.scene(),width,height,story.film);
+                glfwSwapBuffers(window);
+                continue;
+            }
+            View view{game.eye(),camera};
+            Control active=game.active();
+            if(tuning) view=game.area()==Area::Core?workView(Control::BlueFilter):View{monitorEye,monitorCamera};
+            else if(active!=Control::None && glfwGetKey(window,GLFW_KEY_TAB)!=GLFW_PRESS)
+                view=workView(active);
+            else if(overview){
+                if(game.area()==Area::Core) view={coreEye,coreCamera};
+                else if(control==Control::Guide || game.eye().z< -46.f) view={guideEye,guideCamera};
+                else view={galleryEye,galleryCamera};
+            }
+            drawFrame(renderer,game.scene(),view.eye,view.camera,width,height,float(now));
+            Interface ui{game.scene(),game.optics(),game.area()};
+            ui.open=game.area()==Area::Reflection?game.reflectionUnlocked():game.area()==Area::Filter?
+                    game.filterUnlocked():game.area()==Area::Prism?game.prismUnlocked():game.completed();
+            ui.focus=control;
+            ui.active=active;
+            ui.rack=game.rack();
+            ui.tuning=tuning;
+            ui.snapped=game.snapped();
+            ui.looking=looking;
+            ui.overview=overview;
+            ui.help=help;
+            ui.guide=guide;
+            ui.hover=hover;
+            ui.blocker=game.blockerPresent();
+            ui.volume=!audio.available()?-1:muted?0:volume;
+            ui.eye=view.eye;
+            ui.forward=view.camera.forward();
+            ui.record=story.remaining>0 && !tuning && active==Control::None && !overview && !help;
+            if(ui.record)
+                renderer.caption(width,height,story.line,glm::smoothstep(0.f,.44f,std::min(story.remaining,5-story.remaining)),false,0);
+            hud.draw(width,height,ui);
             glfwSwapBuffers(window);
         } else {
             glfwWaitEvents();
         }
     }
+    glfwSetScrollCallback(window,nullptr);
+    glfwSetWindowUserPointer(window,nullptr);
 }
 
 } // namespace
@@ -364,7 +593,42 @@ int main(int argc, char** argv)
     Capture capture;
     for (int i = 1; i < argc; ++i) {
         std::string argument = argv[i];
-        if (argument == "--capture" && i + 1 < argc) {
+        if(argument=="--dial" && i+1<argc){
+            std::string id=argv[++i];
+            if(id=="mirror") capture.dial=Control::Mirror;
+            else if(id=="relay") capture.dial=Control::Relay;
+            else if(id=="filter") capture.dial=Control::FilterMirror;
+            else if(id=="prism") capture.dial=Control::Prism;
+            else if(id=="slit") capture.dial=Control::Slit;
+            else if(id=="guide") capture.dial=Control::Guide;
+            else if(id=="red") capture.dial=Control::Red;
+            else if(id=="corner") capture.dial=Control::RedRelay;
+            else if(id=="split") capture.dial=Control::GreenPrism;
+            else if(id=="band") capture.dial=Control::GreenSlit;
+            else if(id=="rack") capture.dial=Control::BlueFilter;
+            else if(id=="green") capture.dial=Control::Green;
+            else if(id=="blue") capture.dial=Control::Blue;
+            else return 1;
+            if(capture.dial>=Control::Red) capture.view=Area::Core;
+            else if(capture.dial>=Control::Prism) capture.view=Area::Prism;
+            else if(capture.dial!=Control::Mirror) capture.view=Area::Filter;
+        }else if(argument=="--start-core"){
+            capture.startCore=true;
+            capture.view=Area::Core;
+        }else if(argument=="--start-prism"){
+            capture.startPrism=true;
+            capture.view=Area::Prism;
+        } else if(argument=="--manual"){
+            capture.help=capture.panel=true;
+        } else if(argument=="--record"){
+            capture.record=true;
+        } else if(argument=="--ending-sequence" || (argument=="--ending-frame" && i+1<argc)){
+            capture.sequence=argument=="--ending-sequence";
+            capture.ending=capture.sequence?0.f:float(std::atof(argv[++i]));
+            if(!(capture.ending>=0 && capture.ending<Story::length)) return 1;
+            capture.view=Area::Core;
+            capture.solved=true;
+        } else if (argument == "--capture" && i + 1 < argc) {
             capture.path = argv[++i];
         } else if (argument == "--solved") {
             capture.solved = true;
@@ -376,6 +640,9 @@ int main(int argc, char** argv)
             capture.playerBlocks = true;
         } else if (argument == "--unaligned") {
             capture.unaligned = true;
+        } else if (argument == "--half-open") {
+            capture.elapsed=.85f+.5f/1.4f;
+            capture.solved=true;
         } else if (argument == "--power-up") {
             capture.elapsed = .46f;
             capture.solved = true;
@@ -384,10 +651,33 @@ int main(int argc, char** argv)
             capture.elapsed = lab::sunsetDuration;
         } else if (argument == "--view" && i + 1 < argc) {
             const std::string view = argv[++i];
+            capture.guideView=view=="guide";
+            capture.slitView=view=="slit";
+            capture.prismClose=view=="prism-close";
             capture.mirrorCloseup = 0;
+            capture.impact = view == "impact";
+            capture.axial = view == "axial";
+            capture.emitterView = view == "emitter";
+            capture.receiverView = view == "receiver";
             capture.streetView = view == "street";
-            capture.windowView = view == "window";
-            if (capture.windowView || capture.streetView) capture.view = Area::Reflection;
+            capture.harbor=view=="harbor";
+            capture.windowView = view == "window" || capture.harbor;
+            capture.coreClose=view=="core-close";
+            capture.bench=view=="lab-bench";
+            capture.samples=view=="samples";
+            capture.hall=view=="hall";
+            capture.well=view=="well";
+            capture.deskDetail=view=="worktop";
+            capture.lockDetail=view=="lock";
+            capture.gate=view=="door";
+            capture.hatch=view=="service";
+            capture.overhead=view=="ceiling";
+            if(capture.deskDetail || capture.lockDetail || capture.bench || capture.gate || capture.hatch || capture.overhead) capture.view=Area::Reflection;
+            else if(capture.samples) capture.view=Area::Filter;
+            else if(view=="core" || capture.coreClose || capture.hall || capture.well) capture.view=Area::Core;
+            else if(view=="prism" || capture.prismClose || capture.guideView || capture.slitView) capture.view=Area::Prism;
+            else if (capture.impact) capture.view=Area::Filter;
+            else if (capture.windowView || capture.streetView || capture.emitterView || capture.receiverView || capture.axial) capture.view = Area::Reflection;
             else if (view == "corridor") capture.view = Area::Observation;
             else if (view == "filter") capture.view = Area::Filter;
             else if (view == "reflection") capture.view = Area::Reflection;
@@ -415,8 +705,8 @@ int main(int argc, char** argv)
                 return 1;
             }
         } else {
-            std::cerr << "Usage: LightPathReboot [--capture preview.ppm [--solved] [--night|--power-up] [--blocked]"
-                         " [--view reflection|window|street|corridor|filter|mirror|mirror-side] [--panel] [--benchmark] [--1080p] [--filter clear|amber|blue]"
+            std::cerr << "Usage: LightPathReboot [--start-prism|--start-core] [--capture preview.ppm [--solved] [--night|--power-up|--half-open] [--blocked]"
+                         " [--view reflection|door|worktop|lock|service|ceiling|window|harbor|street|corridor|filter|mirror|mirror-side|emitter|receiver|impact|axial|prism|prism-close|slit|guide|core|core-close|lab-bench|samples|hall|well] [--panel] [--manual] [--dial mirror|relay|filter|prism|slit|guide|red|corner|split|band|green|blue|rack] [--benchmark] [--1080p] [--filter clear|amber|blue]"
                          " [--player-blocks] [--unaligned]]\n";
             return 1;
         }

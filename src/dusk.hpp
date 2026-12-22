@@ -15,7 +15,7 @@ out vec4 frag;
 uniform mat4 inverseVP;
 uniform vec3 eye, sun;
 uniform bool probe;
-uniform float time, night;
+uniform float time, night, grid;
 float hash(vec2 p){
     vec3 q=fract(p.xyx*vec3(.1031,.1030,.0973));
     q+=dot(q,q.yzx+33.33);
@@ -64,15 +64,24 @@ vec3 street(vec2 p){
         if(abs(max(a.x,a.y)-6.2)<.85 && curb<4.5 && mod(curb,.73)<.4) c+=.25;
         if(curb<4.6){
             float side=sign(lane.x);
-            float along=mod(lane.y*side-6.*time+side*9.,26.)-13.;
-            float across=abs(curb-1.48);
+            float outer=step(2.5,curb);
+            float road=a.x<a.y?p.x-local.x:p.y-local.y;
+            float seed=hash(vec2(road,side+3.*outer));
+            float spacing=mix(23.,42.,seed)+outer*10.;
+            float speed=5.6+seed*3.2-outer*1.9;
+            float along=mod(lane.y*side-speed*time+seed*31.,spacing)-.5*spacing;
+            float across=abs(curb-mix(1.38,3.57,outer));
             if(across<.76 && abs(along)<1.9){
                 c=asphalt*4.;
                 if(abs(along)<.87) c*=.4;
                 if(abs(along)>1.52 && across>.28)
                     c=along>0.?vec3(2.,1.7,1.25):vec3(2.,.045,.018);
             }
-            if(along>1.9) c+=night*vec3(.45,.33,.19)*exp(-.38*(along-1.9)-across*across);
+            if(along>1.9){
+                float spread=.4+.135*along;
+                c+=night*vec3(.82,.69,.44)*exp(-.39*(along-1.9)-across*across/(spread*spread));
+            }
+            if(along< -1.9) c+=night*vec3(.52,.018,.005)*exp(1.1*(along+1.9)-across*across*1.5);
         }
     }
     vec2 lamp=vec2(abs(curb-5.5),mod(lane.y+6.,12.)-6.);
@@ -81,80 +90,164 @@ vec3 street(vec2 p){
     return c;
 }
 
-vec3 districtView(vec3 origin,vec3 d,vec3 haze){
-    float distanceHit=(ground-origin.y)/d.y;
-    vec3 c=street(origin.xz+distanceHit*d.xz);
-    // Traverse the street grid front to back, intersect the roof and side planes
-    // of each block. This keeps the skyline, windows and reflections in parallax.
-    vec2 stepDir=mix(vec2(-1),vec2(1),greaterThanEqual(d.xz,vec2(0)));
-    vec2 inv=stepDir/max(abs(d.xz),vec2(.00001));
-    vec2 cell=floor((origin.xz-district)/pitch);
-    vec2 tEdge=(district+(cell+.5+.5*stepDir)*pitch-origin.xz)*inv;
-    for(int i=0;i<16;i++){
-        float seed=hash(cell+11.);
-        vec2 center=district+(cell+.5)*pitch;
-        vec2 halfSize=vec2(7.8,7.6)+vec2(seed,hash(cell+5.))*3.;
-        float roof=ground+11.+seed*34.;
-        // The centre column is occupied by the research buildings.
-        if(cell.x!=-1. || abs(center.y+14.)>38.){
-            vec2 entry=(center-halfSize*stepDir-origin.xz)*inv;
-            vec2 leave=(center+halfSize*stepDir-origin.xz)*inv;
-            float top=(roof-origin.y)/d.y;
-            float hit=max(top,max(entry.x,entry.y));
-            if(hit>0. && hit<min(distanceHit,min(leave.x,leave.y))){
-                distanceHit=hit;
-                vec3 pt=origin+d*hit;
-                vec2 uv=pt.xz-center;
-                vec2 rim=halfSize-abs(uv);
-                if(hit==top){
-                    c=mix(vec3(.27,.19,.22),vec3(.043,.053,.105),night)*(.7+.5*seed);
-                    c*=.9+.2*noise(pt.xz*.7);
-                    if(min(rim.x,rim.y)<.32) c*=1.65;
-                    if(min(rim.x,rim.y)>.32 && min(rim.x,rim.y)<.7) c*=.42;
-                    float style=hash(cell+21.);
-                    if(seed>.5) uv=-uv;
-                    if(style<.33 && min(rim.x,rim.y)>1.){
-                        vec2 tile=fract(uv/vec2(1.8,3.));
-                        if(tile.x>.045 && tile.y>.09 && abs(uv.x)>.77)
-                            c=mix(vec3(.064,.071,.147),vec3(.017,.036,.072),night);
-                    }else if(style<.6 && min(rim.x,rim.y)>1.){
-                        if(abs(uv.x)>1.1 && abs(uv.y)>.84)
-                            c=vec3(.052,.115,.084)*(.65+noise(pt.xz*2.))*(1.-.65*night);
-                    }
-                    vec2 hut=uv+halfSize*.34;
-                    if(abs(hut.x-.6)<3.3 && abs(hut.y)<2.55) c*=.42;
-                    if(abs(hut.x)<3. && abs(hut.y)<2.4) c+=vec3(.098,.094,.13);
-                    if(style>=.6 && uv.x>1. && uv.x<5. && abs(uv.y)<4.){
-                        vec2 vent=mod(uv-vec2(1.,0.),2.)-1.;
-                        c*=length(vent)<.73?.36+.21*step(.45,fract(vent.y*5.)):1.4;
-                    }
-                    if(max(rim.x,rim.y)<.64) c+=vec3(1.,.13,.046)*night;
-                }else{
-                    vec2 facade=vec2(entry.x>entry.y?uv.y:uv.x,pt.y-ground);
-                    vec2 grid=facade/vec2(2.35,3.35);
-                    vec2 f=fract(grid);
-                    c=mix(vec3(.108,.078,.14),vec3(.016,.021,.05),night);
-                    if(entry.x>entry.y)c*=.65;
-                    c*=.66+.55*seed;
-                    if(f.y<.075) c*=1.45;
-                    if(f.x>.14 && f.x<.83 && f.y>.31 && f.y<.76){
-                        float light=hash(floor(grid)+seed*17.);
-                        c*=.54;
-                        if(light>.86-.23*night) c+=mix(vec3(1.,.56,.23),vec3(.47,.74,1.),step(.9,light))*(.28+night*.68);
-                    }
-                }
-                break;
+uniform sampler2D blocks;
+struct Hit { float t; int kind; vec3 n; vec3 local; float seed; };
+Hit castCity(vec3 o,vec3 ray,float limit){
+    Hit best=Hit(limit,0,vec3(0),vec3(0),0.);
+    if(o.y>151. && ray.y>0.) return best;
+    vec3 dir=mix(vec3(-1),vec3(1),greaterThanEqual(ray,vec3(0)));
+    vec3 inv=dir/max(abs(ray),vec3(.000001));
+    vec2 cell=floor((o.xz-district)/pitch);
+    vec2 edge=(district+(cell+.5+.5*dir.xz)*pitch-o.xz)*inv.xz;
+    vec2 delta=pitch*abs(inv.xz);
+    for(int k=0;k<42;k++){
+        ivec2 index=ivec2(cell)+24;
+        if(any(lessThan(index,ivec2(0))) || any(greaterThanEqual(index,ivec2(48)))) break;
+        index.x*=25;
+        int count=int(texelFetch(blocks,index,0).x);
+        for(int j=0;j<count;j++){
+            vec4 a=texelFetch(blocks,index+ivec2(1+2*j,0),0);
+            vec4 b=texelFetch(blocks,index+ivec2(2+2*j,0),0);
+            vec3 first=(a.xyz-o)*inv, last=(b.xyz-o)*inv;
+            vec3 nearT=min(first,last),farT=max(first,last);
+            float t=max(max(nearT.x,nearT.y),nearT.z);
+            if(t<=.0001 || t>=min(best.t,min(farT.x,min(farT.y,farT.z)))) continue;
+            best.t=t;
+            best.kind=int(a.w);
+            best.seed=b.w;
+            best.local=o+t*ray-a.xyz;
+            best.n=-dir*(t==nearT.y?vec3(0,1,0):t==nearT.x?vec3(1,0,0):vec3(0,0,1));
+        }
+        float travel=min(edge.x,edge.y);
+        if(travel>=best.t || o.y+ray.y*travel>151.) break;
+        if(edge.x<edge.y){cell.x+=dir.x;edge.x+=delta.x;}
+        else{cell.y+=dir.z;edge.y+=delta.y;}
+    }
+    return best;
+}
+vec3 architecture(Hit hit,vec3 p,vec3 d){
+    int k=hit.kind;
+    vec3 n=hit.n;
+    float seed=hit.seed;
+    float bank=smoothstep(.04+.73*seed,.24+.73*seed,grid);
+    float across=n.x!=0.?hit.local.z:hit.local.x;
+    float daylight=1.-night;
+    float face=.55+.35*abs(n.z)+.45*max(dot(n,sun),0.)+.64*max(n.y,0.);
+    vec3 c=mix(vec3(.205,.146,.206),vec3(.021,.033,.079),night)*face;
+    if(k==6){
+        float lamp=bank*(.82+.18*sin(time*2.1));
+        return vec3(.012,.06,.09)+lamp*vec3(.56,5.4,6.4);
+    }
+    if(k==10) return vec3(1.5,.23,.055)*(.68+night+pow(.5+.5*sin(time*2.6+seed*19.),5.));
+    if(k==11) return mix(vec3(.69,.42,.21),vec3(.24,1.12,1.6),night)*(.65+bank);
+    if(n.y>.5){
+        vec2 tiles=fract(hit.local.xz/vec2(2.3,3.));
+        c*=.83+.29*seed;
+        if(k==4){
+            c*=.72+.24*noise(p.xz*.8);
+            if(min(tiles.x,tiles.y)<.035) c*=1.48;
+            vec2 unit=mod(hit.local.xz,vec2(6.,5.))-vec2(3.,2.5);
+            if(seed>.57 && max(abs(unit.x),abs(unit.y))<1.){
+                c*=.4;
+                if(length(unit)<.76) c+=vec3(.06)*(.6+.4*cos(7.*atan(unit.x,unit.y+.001)+time*6.));
             }
         }
-        if(min(tEdge.x,tEdge.y)>min(distanceHit,330.)) break;
-        if(tEdge.x<tEdge.y){cell.x+=stepDir.x;tEdge.x+=pitch*abs(inv.x);}
-        else {cell.y+=stepDir.y;tEdge.y+=pitch*abs(inv.y);}
+    }else if(k==1 || k==2 || k==8){
+        bool glass=k==2;
+        vec2 panes=vec2(across,hit.local.y)/vec2(glass?2.65:3.05,k==8?2.45:3.55);
+        vec2 f=fract(panes);
+        float lit=hash(floor(panes)+seed*137.);
+        float blinds=hash(vec2(floor(panes.y),seed));
+        float on=smoothstep(.83,.90,lit+.12*night+.075*bank+.07*blinds);
+        vec3 warm=mix(vec3(1.,.52,.19),vec3(.46,.75,1.),step(.67,blinds));
+        vec3 window=glass?mix(vec3(.12,.102,.19),vec3(.009,.022,.057),night)*face:c*.35;
+        window+=daylight*vec3(.19,.12,.12)*smoothstep(-.3,.13,d.y)*abs(n.z);
+        float attenuation=1.-.84*smoothstep(335.,605.,length(p.xz));
+        window+=warm*on*(.43+night*.42)*(.54+.46*blinds)*attenuation;
+        if(hit.t<165.){
+            float mullion=1.-smoothstep(.01,.028,abs(f.x-.5));
+            window*=1.-.64*mullion;
+            window*=.72+.28*smoothstep(.22,.6,f.y);
+            if(f.y<.06) c*=1.35;
+        }
+        float pane=glass?float(f.x>.065 && f.y>.18):float(f.x>.16 && f.x<.83 && f.y>.28 && f.y<.81);
+        float far=smoothstep(365.,785.,hit.t);
+        c=mix(c*(.77+.49*seed),window,mix(pane,glass?.73:.35,far*.79));
+        if(glass && f.y<.055) c*=1.4;
     }
-    float fog=smoothstep(45.,300.,distanceHit);
-    vec3 air=mix(vec3(.51,.23,.35),vec3(.065,.072,.20),night);
-    return mix(mix(c,air,.53*fog),haze,smoothstep(190.,330.,distanceHit));
+    if(k==5) c=vec3(.58,.19,.045)*face*(1.-.73*night);
+    if(k==3){
+        c*=1.9;
+        if(n.y>.5 && p.y<1.){
+            if(min(hit.local.z,11.-hit.local.z)<.34) c*=vec3(1.65,1.4,.6);
+            c*=.82+.18*step(.08,fract(hit.local.x*.5));
+        }
+        if(n.y==0. && p.y>12. && p.y<24.) c*=1.45;
+    }
+    if(k==7) c*=p.y<.7?vec3(.8,.16,.14):vec3(.43,.41,.6);
+    if(k==8 && p.y>5.4 && n.y==0.) c+=vec3(.93,.54,.18)*step(.22,fract(across*.67));
+    if(k==9) c=vec3(.37,.098,.046)*face*(.8+.18*sin(across*12.))*(1.-.75*night);
+    return c;
 }
-
+vec3 districtView(vec3 origin,vec3 d,vec3 sky){
+    if(d.y>.65) return sky;
+    origin.y-=ground;
+    float plane=origin.y/max(-d.y,.00001);
+    Hit hit=castCity(origin,d,min(plane,850.));
+    vec3 p=origin+hit.t*d;
+    vec3 air=mix(vec3(.72,.35,.36),vec3(.08,.095,.22),night);
+    float fog=smoothstep(150.,730.,hit.t);
+    // Soft spill around the powered lantern, only when unobstructed.
+    vec3 lamp=vec3(-288.,30.5,-68.)-origin;
+    float radius=length(lamp-dot(lamp,d)*d);
+    float pulse=smoothstep(.35,.63,grid)*(.83+.17*sin(time*2.1));
+    if(hit.t>length(lamp)-4. && dot(lamp,d)>0.)
+        air+=pulse*vec3(.7,3.,3.8)*exp(-radius*.2);
+    if(hit.kind!=0){
+        vec3 c=architecture(hit,p,d);
+        // Keep nearby roofs dark and let distant blocks recede into coastal haze.
+        c=mix(c,air,.065+.64*fog);
+        c+=vec3(.56,.20,.059)*(1.-night)*exp(-length(d-sun)*5.)*fog;
+        return mix(c,sky,smoothstep(670.,850.,hit.t));
+    }
+    if(plane>850.){
+        float shore=.014*noise(d.xz*25.)+.007*noise(d.xz*79.);
+        vec3 ridge=mix(air,sky,.36);
+        if(d.y<0.) return mix(ridge,mix(vec3(.55,.27,.24),vec3(.04,.07,.15),night),smoothstep(0.,.075,-d.y));
+        return mix(ridge,sky,smoothstep(shore-.004,shore+.002,d.y));
+    }
+    if(p.x>=-54. || (p.x<=-342. && abs(p.z-.47*p.x)>-.145*p.x)){
+        vec3 road=street(p.xz);
+        float edge=min(abs(p.x+54.),abs(p.x+342.));
+        if(edge<1.7) road=mix(vec3(.39,.27,.24),vec3(.045,.068,.115),night);
+        if(edge<.22) road+=vec3(.37,.61,.78)*(.33+night);
+        return mix(mix(road,air,fog*.72),sky,smoothstep(680.,850.,plane));
+    }
+    // Reflect the same world-space lots, with animated ripples elongated along the quay.
+    vec2 q=p.xz;
+    float t=time;
+    float swell=noise(q*vec2(.57,.092)+vec2(t*.48,-t*.11));
+    float ripple=noise(q*vec2(1.82,.35)+vec2(-t*.87,t*.09));
+    float chop=(swell-.5)*.59+(ripple-.5)*.41;
+    vec3 ref=normalize(vec3(d.x,-d.y+chop*.18,d.z+.041*(ripple-.5)));
+    Hit reflection=castCity(p+vec3(0,.02,0),ref,760.);
+    vec3 water=mix(vec3(.11,.16,.27),vec3(.008,.032,.085),night);
+    vec3 glow=mix(vec3(1.,.44,.29),vec3(.10,.15,.34),night);
+    vec3 reflected=glow;
+    if(reflection.kind!=0){
+        reflected=architecture(reflection,p+reflection.t*ref,ref);
+        reflected=mix(reflected,air,.32*smoothstep(30.,490.,reflection.t));
+    }
+    float fresnel=.16+.44*pow(1.+d.y,3.);
+    vec3 c=mix(water,reflected,fresnel)*(.94+.48*chop);
+    float stripe=length(ref.xz-normalize(sun.xz)*length(ref.xz));
+    c+=(1.-night)*vec3(1.,.40,.14)*exp(-stripe*12.)*(.24+1.9*smoothstep(.08,.32,chop));
+    c+=vec3(.037,.057,.071)*smoothstep(.18,.39,chop);
+    float beam=length(normalize(lamp.xz)-normalize(d.xz));
+    c+=pulse*vec3(.09,.94,1.12)*exp(-beam*92.)*smoothstep(.185,.32,-d.y)
+         *(1.-smoothstep(.33,.58,-d.y))*smoothstep(-.15,.28,chop);
+    return mix(c,mix(vec3(.55,.27,.24),vec3(.04,.07,.15),night),smoothstep(415.,850.,plane));
+}
 
 void main(){
     vec4 w=inverseVP*vec4(uv*2.-1.,1.,1.);
@@ -184,34 +277,7 @@ void main(){
     vec3 blue=mix(vec3(.12,.09,.32),vec3(.008,.013,.08),smoothstep(.0,.48,h));
     blue+=vec3(.075,.055,.16)*cover+sparkle*(1.-cover)*smoothstep(.03,.2,h);
     c=mix(c,blue,night);
-    // Three distant belts with parallax, roof equipment and irregular lit windows.
-    for(int i=0;i<3;i++){
-        float layer=float(i), distanceToBelt=360.-layer*125.;
-        vec3 v=d+eye/distanceToBelt;
-        float x=atan(v.z,-v.x)*(35.-8.*layer)+52.*layer;
-        float id=floor(x), u=fract(x), b=hash(vec2(id,layer));
-        float y=v.y+.055+layer*.062;
-        float roof=.046+.089*b*b;
-        if(abs(u-.5)<.19) roof+=.009;
-        if(abs(u-.5)<.018 && b>.8) roof+=.031;
-        float beacon=length(vec2((u-.5)/(35.-8.*layer),y-(.046+.089*b*b+.04)));
-        if(b>.8) c+=night*vec3(3.,.035,.012)*exp(-beacon*660.)*pow(.5+.5*sin(time*2.7+b*28.),4.);
-        if(y<roof && (u<.93 || y<.008)){
-            vec3 wall=mix(vec3(.36,.16,.28),vec3(.034,.031,.091),layer*.44);
-            if(b>.64 && b<.8 && abs(u-.5)>.28 && y>roof-.016) continue;
-            wall=mix(wall,wall*vec3(.09,.18,.42),night);
-            wall*=.68+b*.42+step(.71,u)*.44;
-            vec2 cell=vec2(u*9.,y*205.);
-            vec2 f=fract(cell);
-            if(f.x<.59 && f.y<.39 && hash(floor(cell)+id*23.)>.79-night*.19)
-                wall+=vec3(1.,.56,.22)*(.26+b*.74+night*.38);
-            wall+=vec3(.09,.11,.22)*night*step(.965,fract(y*68.))*step(.78,b);
-            float haze=(.29-.11*layer)*(1.-smoothstep(.0,.16,abs(v.y)));
-            wall=mix(wall,mix(vec3(1.,.42,.39),vec3(.12,.11,.32),night),haze);
-            c=wall+(1.-night)*vec3(.72,.25,.24)*exp(-r*4.)/(layer+1.);
-        }
-    }
-    if(d.y<-.035) c=districtView(eye,d,c);
+    c=districtView(eye,d,c);
     frag=vec4(c,1.);
 }
 )";
@@ -254,16 +320,18 @@ void main(){
             occlusion+=weight;
             bounce+=weight*min(textureLod(hdr,st,2.).rgb,vec3(1.8));
         }
-        c*=1.-min(.63,.145*occlusion);
+        c*=1.-min(.52,.125*occlusion);
         c+=bounce*.020*sqrt(max(c,vec3(.015)));
     }
     vec3 bloom=vec3(0);
     for(int i=2;i<=5;i++){
         vec3 s=textureLod(hdr,uv,float(i)).rgb;
         float peak=max(s.r,max(s.g,s.b));
-        bloom+=s*smoothstep(.55,1.4,peak);
+        bloom+=s*smoothstep(.63,1.55,peak)/(1.+.24*peak);
     }
-    c=(c+.058*bloom)*mix(.94,1.055,night);
+    c=(c+.046*bloom)*mix(.945,1.02,night);
+    float highlight=max(c.r,max(c.g,c.b));
+    c*=1./(1.+.125*max(0.,highlight-1.4));
     // ACES fit by Krzysztof Narkowicz (CC0).
     c=clamp((c*(2.51*c+.03))/(c*(2.43*c+.59)+.14),0.,1.);
     frag=vec4(pow(c,vec3(1./2.2)),1.);
@@ -300,10 +368,11 @@ void main(){
 
 constexpr char motes[] = R"(#version 330 core
 uniform mat4 vp, lightVP;
+uniform vec4 clipPlane;
 uniform sampler2DArrayShadow shadows;
 uniform float time, height, night, pulse;
-uniform int pathCount;
-uniform vec3 pathA[16], pathB[16], flux[16];
+uniform int pathCount, splitPath, prismPath, corePath;
+uniform vec3 pathA[64], pathB[64], flux[64];
 out vec3 tint;
 out float energy;
 float rand(float i){return fract(sin(i*12.9898)*43758.5453);}
@@ -312,30 +381,58 @@ void main(){
     vec3 p=vec3(rand(i),rand(i+5312.),rand(i+9312.))*vec3(14.8,4.36,15.4)-vec3(7.4,-.25,7.7);
     if(i>1850.) p=vec3(3.2,2.,-14.65)+(vec3(rand(i),rand(i+5312.),rand(i+9312.))-.5)*vec3(3.25,3.4,11.4);
     if(i>2350.) p=vec3(3.2,1.64,-25.)+(vec3(rand(i),rand(i+5312.),rand(i+9312.))-.5)*vec3(11.,2.8,7.8);
+    bool dense=i>4130.;
+    if(dense){
+        // Fixed world-space particle beds; rotation and occlusion change only
+        // illumination, never particle positions.
+        vec3 h=vec3(rand(i+31.),rand(i+57.),rand(i+632.))-.5;
+        p=i<=22130.?vec3(0,1.44,0)+h*vec3(15.5,.56,15.5)
+                    :vec3(3.2,1.44,-27.2)+h*vec3(15.5,.56,12.8);
+    }
+    if(i>40130.) p=vec3(3.2,1.44,i>58130.?-61.7:-43.5)
+        +(vec3(rand(i+31.),rand(i+57.),rand(i+632.))-.5)*vec3(15.5,.56,15.);
     p+=.16*vec3(sin(time*.37+i),cos(time*.53+i*5.),sin(time*.41+i*3.));
     vec3 q=(lightVP*vec4(p,1)).xyz*.5+.5;
     float lit=texture(shadows,vec4(q.xy,3.,q.z-.00015))*(1.-smoothstep(.31,.55,night));
     tint=mix(vec3(1.,.59,.27),vec3(.35,.63,1.),night);
-    if(i>3950.){
+    if(i>3950. && !dense){
         vec3 dir=normalize(vec3(rand(i),rand(i+211.),rand(i+37.))-.5);
         p=vec3(.4,1.44,-5.77)+dir*pulse*(.2+.75*rand(i+4.));
         p.y+=pulse*.29;
         tint=vec3(.22,1.45,2.4);
     }
     gl_Position=vp*vec4(p,1.);
+    gl_ClipDistance[0]=dot(clipPlane,vec4(p,1.));
     float z=max(.01,gl_Position.w);
     gl_PointSize=clamp(height*(.004+.016*rand(i+120.))/z,1.35,6.);
     energy=(.028+mix(lit*.94,.22,night))*smoothstep(.3,1.6,z)*(1.-smoothstep(6.,16.,z));
-    if(i>2350.){
-        energy=.055*smoothstep(.2,1.5,z);
-        for(int j=0;j<pathCount;++j){
-            vec3 axis=pathB[j]-pathA[j];
-            float t=clamp(dot(p-pathA[j],axis)/max(dot(axis,axis),1e-6),0.,1.);
-            vec3 delta=pathA[j]+axis*t-p;
-            tint+=flux[j]*exp(-dot(delta,delta)*18.)*29.;
-        }
+    if(i>3950. && !dense){
+        energy=1.-smoothstep(.18,1.,pulse);
+        return;
     }
-    if(i>3950.) energy=1.-smoothstep(.18,1.,pulse);
+    if(i>2350.) energy=.055*smoothstep(.2,1.5,z);
+    vec3 scatter=vec3(0);
+    bool second=p.z< -20.65;
+    bool third=p.z< -35.68;
+    bool core=p.z< -53.5;
+    int last=core?pathCount:third?corePath:(second?prismPath:splitPath);
+    for(int j=core?corePath:third?prismPath:(second?splitPath:0);j<last;++j){
+        vec3 axis=pathB[j]-pathA[j];
+        float t=dot(p-pathA[j],axis)/max(dot(axis,axis),1e-6);
+        if(t<0. || t>1.) continue;
+        vec3 delta=pathA[j]+axis*t-p;
+        scatter+=flux[j]*exp(-dot(delta,delta)*68.)*(third && !core && j>prismPath?3.:1.);
+    }
+    float focus=smoothstep(.14,.78,z)*(1.-smoothstep(7.,16.,z));
+    if(dense){
+        gl_PointSize=clamp(height*(.004+.011*rand(i+120.))/z,1.9,5.);
+        tint=scatter*vec3(1.3,1.5,1.7);
+        energy=focus*(.9+3.5*rand(i+56.));
+        if(max(tint.x,max(tint.y,tint.z))<.009) gl_Position=vec4(2,2,2,1);
+    }else{
+        tint=tint*energy+scatter*focus*1.8;
+        energy=1.;
+    }
 }
 )";
 constexpr char dust[] = R"(#version 330 core

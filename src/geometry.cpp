@@ -16,6 +16,8 @@ glm::vec3 inBoxAxes(glm::vec3 vector, float sine, float cosine)
 
 constexpr float rayEpsilon = 0.0001f;
 
+} // namespace
+
 std::optional<float> intersectPlayer(const PlayerPose& player, glm::vec3 origin,
                                      glm::vec3 direction, float maxDistance)
 {
@@ -24,14 +26,14 @@ std::optional<float> intersectPlayer(const PlayerPose& player, glm::vec3 origin,
     const auto localOrigin = inBoxAxes(origin - player.feet(), sine, cosine);
     const auto localDir = inBoxAxes(direction, sine, cosine);
     std::optional<float> nearest;
-    for (const auto& part : playerParts) {
-        const auto offset = 2.0f * (localOrigin - part.center) / part.size;
-        const auto ray = 2.0f * localDir / part.size;
+    visitSuit(player,[&](const PlayerPart& part){
+        const auto offset = 2.0f * pitchVector(localOrigin-part.center,-part.pitch) / part.size;
+        const auto ray = 2.0f * pitchVector(localDir,-part.pitch) / part.size;
         const float a = glm::dot(ray, ray);
         const float b = glm::dot(offset, ray);
         const float discriminant = b * b - a * (glm::dot(offset, offset) - 1.0f);
         if (discriminant < 0.0f) {
-            continue;
+            return;
         }
         const float span = std::sqrt(discriminant);
         const float distance = std::max((-b - span) / a, 0.0f);
@@ -39,13 +41,19 @@ std::optional<float> intersectPlayer(const PlayerPose& player, glm::vec3 origin,
             maxDistance = distance;
             nearest = distance;
         }
-    }
+    });
     return nearest;
 }
 
+namespace {
 std::optional<RayHit> intersectBox(const Box& box, std::size_t boxIndex,
                                   glm::vec3 origin, glm::vec3 direction)
 {
+    // All box transforms rotate about Y. Horizontal spectral rays can
+    // reject other floors and boxes behind the origin before the slab test.
+    const float dz=origin.z-box.center.z;
+    if(direction.y==0 && std::abs(origin.y-box.center.y)>.5f*box.size.y) return std::nullopt;
+    if(dz*direction.z>=0 && std::abs(dz)>.5f*(box.size.x+box.size.z)) return std::nullopt;
     float sine = glm::sin(box.yaw);
     float cosine = glm::cos(box.yaw);
     const glm::vec3 localOrigin = inBoxAxes(origin - box.center, sine, cosine);
@@ -123,6 +131,7 @@ std::optional<RayHit> traceBeam(Scene& scene, glm::vec3 origin, glm::vec3 direct
         if (scene.player) {
             const auto bodyDistance = intersectPlayer(*scene.player, origin, direction, surfaceDistance);
             if (bodyDistance) {
+                scene.playerInBeam=true;
                 scene.beams.push_back({start, origin + direction * *bodyDistance, color});
                 return std::nullopt;
             }
@@ -141,6 +150,7 @@ std::optional<RayHit> traceBeam(Scene& scene, glm::vec3 origin, glm::vec3 direct
             skipGlass = hit->boxIndex;
         } else if (box.surface == Surface::Mirror && bounces < 8 &&
                    glm::dot(hit->normal, mirrorNormal(box.yaw)) > 0.99f) {
+            if(box.control==Control::FilterMirror) scene.relayHit=true;
             direction = glm::reflect(direction, hit->normal);
             color *= lab::reflectance;
             ++bounces;

@@ -22,11 +22,36 @@ struct FilterMaterial {
 
 } // namespace
 
+// The empty carrier is clear. Each inserted sheet has its own ray intersection.
+void lab::addPlates(Scene& s,glm::vec3 center,Rack mask,Control control){
+    bool blue=control==Control::BlueFilter;
+    for(unsigned i=0;i<plates.size();++i){
+        bool active=mask&(1u<<i);
+        glm::vec3 axis=blue?glm::vec3(0,0,1):glm::vec3(1,0,0);
+        auto p=center+(.075f*i-.165f)*axis;
+        if(i>=2) p+=axis*.052f;
+        auto size=blue?glm::vec3(.91f,.85f,.018f):glm::vec3(.018f,.88f,1.16f);
+        if(active){
+            Box pane{p,size,plates[i].pass,0,.28f};
+            pane.surface=Surface::Glass;
+            pane.transmission=plates[i].pass;
+            pane.opacity=.39f;
+            pane.control=control;
+            s.boxes.push_back(pane);
+        }
+        p.y+=active?.54f:-.52f;
+        size.y=.10f;
+        s.details.push_back({p,size,plates[i].pass,0,active?1.25f:.16f});
+    }
+}
+
 void lab::appendFilterRoom(Scene& scene, const Setup& setup)
 {
     using glm::vec3;
     auto box = [&](vec3 center, vec3 size, vec3 color, float emission = 0.0f, bool tiled = false) -> Box& {
         scene.boxes.push_back({center, size, color, 0, emission, tiled});
+        scene.boxes.back().material=color==metal?Material::Steel:color==cladding?Material::Plaster:
+                                    color==dark?Material::Polymer:Material::Coating;
         return scene.boxes.back();
     };
     auto pane = [&](vec3 center, vec3 size, FilterMaterial material) {
@@ -43,6 +68,7 @@ void lab::appendFilterRoom(Scene& scene, const Setup& setup)
     auto phase = [&](float delay) { return std::clamp((setup.powerTime-delay)*3.f,0.f,1.f); };
     auto glass = [&](vec3 pos, vec3 size) {
         auto& part = box(pos,size,{.095f,.17f,.29f});
+        part.material=Material::Glazing;
         part.opacity=.075f;
         part.roughness=.08f;
     };
@@ -63,15 +89,15 @@ void lab::appendFilterRoom(Scene& scene, const Setup& setup)
             if(i==6) break;
             const float on=phase(1.48f+i*.46f);
             const vec3 led=cool*(.045f+.955f*on);
-            box({x-side*.19f,.21f,z-1},{.04f,.034f,1.78f},led,2.5f*on);
-            box({x-side*.2f,3.77f,z-1},{.08f,.06f,1.48f},led,1.8f*on);
-            box({x-side*.59f,.006f,z-1},{.036f,.01f,1.93f},led,1.9f*on).blocksMovement=false;
+            box({x-side*.19f,.21f,z-1},{.04f,.034f,1.78f},led,1.04f*on);
+            box({x-side*.2f,3.77f,z-1},{.08f,.06f,1.48f},led,.64f*on);
+            box({x-side*.59f,.006f,z-1},{.036f,.01f,1.93f},led,.86f*on).blocksMovement=false;
         }
     }
     for(int i=0;i<=6;++i){
         float z=start-i*2.f;
         box({exitX,3.91f,z},{4,.22f,.16f},dark);
-        box({exitX,3.79f,z},{1.64f,.028f,.078f},cool,phase(1.46f+i*.43f)*2.f);
+        box({exitX,3.79f,z},{1.64f,.028f,.078f},cool,phase(1.46f+i*.43f)*.88f);
     }
     // Close the shoulders of the wider bridge around the existing doorway.
     for(float side : {-1.f,1.f}){
@@ -120,7 +146,7 @@ void lab::appendFilterRoom(Scene& scene, const Setup& setup)
     constexpr float plateX = 6.55f;
     // The bridge enters a wider gallery, with a glazed west wall and recessed bays.
     constexpr float centerZ=-27.265f;
-    box({3.2f,-.12f,centerZ},{16.2f,.24f,13.23f},frame,0,true);
+    box({3.2f,-.12f,centerZ},{16.2f,.24f,13.23f},{.31f,.40f,.46f},0,true);
     box({3.2f,4.91f,centerZ},{16.2f,.22f,13.23f},dark);
     glass({-4.76f,2.4f,centerZ},{.06f,4.8f,13.23f});
     for(int i=0;i<=6;++i)
@@ -137,7 +163,7 @@ void lab::appendFilterRoom(Scene& scene, const Setup& setup)
     for(int i=0;i<5;++i){
         float z=divider-1.37f-2.57f*i;
         box({11.f,2.35f,z},{.31f,4.15f,2.48f},dark).bevel=true;
-        box({10.82f,2.3f,z},{.05f,3.65f,.045f},cool,.85f);
+        box({10.82f,2.3f,z},{.05f,3.65f,.045f},cool,.32f);
         box({3.2f,4.63f,z},{15.9f,.24f,.17f},metal);
     }
     for(float x : {-3.1f,-.3f,2.5f,8.9f}){
@@ -150,7 +176,7 @@ void lab::appendFilterRoom(Scene& scene, const Setup& setup)
 
     box({finalExitX, -0.10f, -34.83f}, {3.20f, 0.20f, 1.90f}, cladding);
     box({finalExitX, 3.28f, -34.75f}, {3.20f, 0.20f, 2.30f}, frame);
-    box({finalExitX, 1.62f, -35.82f}, {3.40f, 3.24f, 0.24f}, frame);
+    // Open passage to the prism gallery. The sliding gate still blocks entry.
     for (float side : {-1.0f, 1.0f}) {
         box({finalExitX + side * 1.62f, 1.60f, -34.75f}, {0.24f, 3.20f, 2.30f}, frame);
     }
@@ -168,15 +194,17 @@ void lab::appendFilterRoom(Scene& scene, const Setup& setup)
     constexpr float sourceZ = -22.64f;
     constexpr float sourceX=-2.92f;
     box({sourceX,.51f,sourceZ},{1.06f,1.02f,.96f},dark).bevel=true;
+    const auto emitter=scene.boxes.size();
     box({sourceX,1.14f,sourceZ},{.63f,.32f,.6f},metal);
     box({sourceX,beamY,sourceZ},{.9f,.47f,.58f},frame).bevel=true;
     box({sourceX+.46f,beamY,sourceZ},{.04f,.23f,.29f},white,3.f);
 
+    for(auto i=emitter;i<scene.boxes.size();++i) scene.boxes[i].mesh=Mesh::Hidden;
     auto mirrorStation = [&](float x, float z, float yaw, Control id) {
         const auto begin = scene.boxes.size();
         box({x,.43f,z},{.82f,.86f,.83f},frame).bevel=true;
-        box({x,.89f,z},{.45f,.16f,.46f},metal).metalness=.73f;
-        box({x,1.02f,z},{.31f,.23f,.32f},dark);
+        box({x,.89f,z},{.45f,.16f,.46f},metal).mesh=Mesh::Hidden;
+        box({x,1.02f,z},{.31f,.23f,.32f},dark).mesh=Mesh::Hidden;
         addMirrorHead(scene,{x,beamY,z},yaw);
         for(float side : {-1.f,1.f}){
             for(int i=0;i<(id==Control::Relay ? 1 : 2);++i)
@@ -184,10 +212,10 @@ void lab::appendFilterRoom(Scene& scene, const Setup& setup)
         }
         for(auto i=begin;i<scene.boxes.size();++i) scene.boxes[i].control=id;
     };
-    mirrorStation(mirrorX+1.41421356f*mirrorFaceOffset,sourceZ,setup.relayYaw,Control::Relay);
-    mirrorStation(mirrorX,mirrorZ,setup.filterMirrorYaw,Control::FilterMirror);
+    mirrorStation(mirrorX+1.41421356f*mirrorFaceOffset,sourceZ,glm::radians(setup.optics[Control::Relay]),Control::Relay);
+    mirrorStation(mirrorX,mirrorZ,glm::radians(setup.optics[Control::FilterMirror]),Control::FilterMirror);
 
-    const FilterMaterial filter{setup.rgb,setup.rgb,.31f};
+    const FilterMaterial filter{vec3(1),transmission(setup.filters),.09f};
     const auto filterPartsStart = scene.boxes.size();
     box({filterX, 0.43f, laneZ}, {0.66f, 0.86f, 1.40f}, frame).bevel = true;
     box({filterX, 0.93f, laneZ}, {0.18f, 0.12f, 1.37f}, metal);
@@ -195,12 +223,13 @@ void lab::appendFilterRoom(Scene& scene, const Setup& setup)
     for (float side : {-1.0f, 1.0f}) {
         box({filterX, beamY, laneZ + side * 0.64f}, {0.18f, 0.97f, 0.12f}, metal);
     }
+    addPlates(scene,{filterX,beamY,laneZ},setup.filters,Control::Filter);
     pane({filterX, beamY, laneZ}, {0.05f, 0.93f, 1.17f}, filter);
     box({filterX, 0.60f, laneZ + 0.84f}, {0.54f, 1.20f, 0.46f}, dark).bevel = true;
     for(int channel=0;channel<3;++channel){
         vec3 primary(0);
         primary[channel]=1.f;
-        box({filterX-.15f+.15f*channel,.82f,laneZ+1.08f},{.09f,.18f,.036f},primary,.1f+setup.rgb[channel]*1.9f);
+        box({filterX-.15f+.15f*channel,.82f,laneZ+1.08f},{.09f,.18f,.036f},primary,.1f+filter.tint[channel]*1.9f);
     }
     box({filterX, 1.13f, laneZ + 1.09f}, {0.44f, 0.15f, 0.07f}, filter.tint, 1.4f);
     for (auto i = filterPartsStart; i < scene.boxes.size(); ++i) {
@@ -213,6 +242,8 @@ void lab::appendFilterRoom(Scene& scene, const Setup& setup)
     box({plateX - 0.12f, beamY, laneZ}, {0.045f, 0.26f, 0.34f}, dark).surface = Surface::Receiver;
     box({plateX - 0.12f, 2.02f, laneZ}, {0.05f, 0.085f, 0.52f}, amber, 1.42f);
 
+    scene.boxes[lens].mesh=Mesh::Hidden;
+    furnishAnalysis(scene);
     scene.spectrumStart=scene.beams.size();
     const auto hit = traceBeam(scene, {sourceX+.49f, beamY, sourceZ}, {1,0,0}, white);
     if (hit && hit->boxIndex == lens && hit->normal.x < -0.99f) {
@@ -221,7 +252,8 @@ void lab::appendFilterRoom(Scene& scene, const Setup& setup)
         scene.filterSpot = BeamSpot{incoming.end, hit->normal, color};
         const vec3 target=white*amberTarget*reflectance*reflectance;
         const auto error=glm::abs(color-target);
-        scene.filterReceiverActive = scene.beams.size()-scene.spectrumStart==4 &&
+        scene.filterReceiverActive = scene.beams.size()-scene.spectrumStart>=6 &&
+            color.r>=.76f &&
             error.x<=.066f && error.y<=.066f && error.z<=.066f;
         scene.boxes[lens].color = scene.filterReceiverActive ? color : color * 0.53f;
         scene.boxes[lens].emission = scene.filterReceiverActive ? 1.3f : 0.45f;

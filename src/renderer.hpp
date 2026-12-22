@@ -20,21 +20,28 @@ public:
     void draw(const Scene& scene, const glm::mat4& viewProjection,
               glm::vec3 eye, int width, int height, float time = 0);
 
+    void caption(int w,int h,int index,float opacity,bool cinema,float cut);
+    float grid=0;
 private:
+    unsigned int textProgram_=0, records_=0;
     static constexpr std::size_t mirrorTargetCount = 3;
     using MirrorFaces = std::array<const Box*, mirrorTargetCount>;
     struct Lighting;
 
+    unsigned int blocks_=0;
     unsigned int sky_ = 0, dust_ = 0, finish_ = 0;
-    unsigned int hdrFbo_ = 0, hdr_ = 0, depth_ = 0;
+    unsigned int hdrFbo_ = 0, hdr_ = 0, refraction_ = 0, depth_ = 0;
     std::array<unsigned int,3> maps_{};
+    unsigned int micro_=0;
     unsigned int rawDepthSampler_=0, environment_=0, postFbo_=0, display_=0, aa_=0;
     void loadMaterials(const std::filesystem::path& folder);
     int hdrWidth_ = 0, hdrHeight_ = 0;
     void resizeHDR(int width, int height);
     unsigned int boxProgram_ = 0;
-    unsigned int beamProgram_ = 0;
+    unsigned int beamProgram_ = 0, beamVao_ = 0, beamBuffer_ = 0;
     unsigned int shadowProgram_ = 0;
+    unsigned int componentVao_=0,componentBuffer_=0;
+    void drawStructure(const Scene&,const glm::mat4&,unsigned int program) const;
     unsigned int vertexArray_ = 0;
     unsigned int vertexBuffer_ = 0;
     unsigned int shadowFramebuffer_ = 0;
@@ -46,16 +53,19 @@ private:
     int reflectionHeight_ = 0;
     int bevelVertexCount_ = 0;
     int sphereVertexCount_ = 0;
+    struct Range { int first, count; };
+    Range cylinder_{}, ring_{}, thinRing_{}, prism_{}, guide_{};
+    Range meshRange(const Box& box) const;
 
     struct BoxUniforms {
-        int model, normalMatrix, viewProjection, eye, color, emission, tiled, opacity, roughness, metalness;
+        int model, normalMatrix, viewProjection, eye, color, emission, material, opacity, roughness, metalness;
         int lightCount, lightPositions, lightColors;
         int shadowMap, spotCount, lightViewProjection, spotPositions, spotDirections, spotColors, spotRange;
         int beamSpotCenter, beamSpotNormal, beamSpotColor;
         int clipPlane, mirrorTexture, mirrorNormal, viewportSize;
     };
     struct BeamUniforms {
-        int viewProjection, start, end, side, color, clipPlane;
+        int vp, plane, inverseVP, eye, depth, time;
     };
     struct ShadowUniforms {
         int model, lightViewProjection;

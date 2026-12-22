@@ -6,13 +6,6 @@
 #include <array>
 #include <cmath>
 
-namespace {
-constexpr std::array<float, 4> mirrorAngles = {lab::solutionAngleDefault, -30.0f, lab::solutionAngleDegrees, -60.0f};
-constexpr std::array<float, 4> filterMirrorAngles = {
-    lab::filterMirrorDefaultDegrees, 125.0f, lab::filterMirrorSolutionDegrees, 145.0f,
-};
-}
-
 Laboratory::Laboratory()
 {
     reset();
@@ -23,31 +16,74 @@ void Laboratory::reset()
     eye_ = {4.4f, lab::eyeHeight, 6.95f};
     heading_ = glm::radians(41.0f);
     setup_ = {};
-    mirrorStep_ = 0;
-    relayStep_ = 0;
-    filterMirrorStep_ = 0;
+    walkPhase_ = stride_ = 0;
+    walked_ = false;
+    active_=Control::None;
+    dragging_=snapped_=false;
     completed_ = false;
     refreshScene();
 }
 
+void Laboratory::startPrism()
+{
+    reset();
+    eye_={lab::finalExitX,lab::eyeHeight,-36.72f};
+    heading_=glm::radians(25.f);
+    setup_.optics[Control::Mirror]=setup_.optics[Control::Relay]=lab::solutionAngleDegrees;
+    setup_.optics[Control::FilterMirror]=lab::filterMirrorSolutionDegrees;
+    setup_.filters=lab::amberPair;
+    setup_.powerTime=lab::sunsetDuration;
+    setup_.reflectionDoor=setup_.filterDoor={1,true};
+    refreshScene();
+}
+
+void Laboratory::startCore()
+{
+    startPrism();
+    setup_.optics[Control::Prism]=40;
+    setup_.optics[Control::Slit]=setup_.optics[Control::Guide]=0;
+    setup_.prismDoor={1,true};
+    eye_={lab::prismExitX,lab::eyeHeight,-54.7f};
+    heading_=glm::radians(-20.f);
+    refreshScene();
+}
+
+bool Laboratory::transfer(int channel, glm::vec3 direction)
+{
+    if(active_!=Control::None || channel<0 || channel>=3 || setup_.charge>=1 || aimedControl(direction)!=Control::Console)
+        return false;
+    int next=(channel+1)%3;
+    if(setup_.power[channel]<=1 || setup_.power[next]>=5) return false;
+    --setup_.power[channel];
+    ++setup_.power[next];
+    refreshScene();
+    return true;
+}
+
 void Laboratory::refreshScene()
 {
-    setup_.player = PlayerPose{eye_, heading_};
-    setup_.mirrorYaw = glm::radians(mirrorAngles[mirrorStep_]);
-    setup_.relayYaw = glm::radians(mirrorAngles[relayStep_]);
-    setup_.filterMirrorYaw = glm::radians(filterMirrorAngles[filterMirrorStep_]);
+    setup_.showNormal=active_==Control::Mirror;
+    setup_.player = PlayerPose{eye_, heading_, stride_};
     scene_ = lab::makeScene(setup_);
+    if(setup_.charge<1 && !scene_.white()) setup_.charge=scene_.charge=0;
+    // A ray sweeping across a detector during a drag must not latch a door.
+    if(dragging_ || moving()) return;
     const bool firstUnlocked = reflectionUnlocked() || scene_.receiverActive;
-    const bool finalUnlocked = filterUnlocked() || (firstUnlocked && scene_.filterReceiverActive);
-    if (firstUnlocked != reflectionUnlocked() || finalUnlocked != filterUnlocked()) {
+    const bool secondUnlocked = filterUnlocked() || (firstUnlocked && scene_.filterReceiverActive);
+    const bool thirdUnlocked=prismUnlocked() || (secondUnlocked && scene_.prismActive());
+    if (firstUnlocked != reflectionUnlocked() || secondUnlocked != filterUnlocked() ||
+        thirdUnlocked!=prismUnlocked()) {
         setup_.reflectionDoor.unlocked = firstUnlocked;
-        setup_.filterDoor.unlocked = finalUnlocked;
+        setup_.filterDoor.unlocked = secondUnlocked;
+        setup_.prismDoor.unlocked = thirdUnlocked;
         scene_ = lab::makeScene(setup_);
     }
 }
 
 Area Laboratory::area() const
 {
+    if (eye_.z < lab::prismExitZ) return Area::Core;
+    if (eye_.z < lab::finalExitZ) return Area::Prism;
     if (eye_.z < lab::filterEntranceZ) {
         return Area::Filter;
     }
@@ -62,6 +98,7 @@ bool Laboratory::canStandAt(glm::vec3 eye) const
 
 void Laboratory::move(glm::vec3 displacement, float heading)
 {
+    if(active_!=Control::None) return;
     displacement.y = 0.0f;
     const float length = glm::length(displacement);
     const bool rotated = heading_ != heading;
@@ -86,11 +123,13 @@ void Laboratory::move(glm::vec3 displacement, float heading)
             eye_ = nextZ;
         }
     }
+    if (eye_ != previousEye) {
+        walkPhase_ = std::fmod(walkPhase_+glm::distance(eye_,previousEye)*4.65f,6.2831853f);
+        stride_ = std::sin(walkPhase_);
+        walked_ = true;
+    }
     if (eye_ != previousEye || rotated) {
         refreshScene();
-    }
-    if (filterUnlocked() && eye_.z < lab::finalExitZ - 1.0f && std::abs(eye_.x - lab::finalExitX) < 1.36f) {
-        completed_ = true;
     }
 }
 
@@ -101,33 +140,63 @@ Control Laboratory::aimedControl(glm::vec3 direction) const
     return hit ? scene_.boxes[hit->boxIndex].control : Control::None;
 }
 
-bool Laboratory::interact(glm::vec3 direction)
+bool Laboratory::beginAdjustment(glm::vec3 direction)
 {
-    switch (aimedControl(direction)) {
-    case Control::Mirror:
-        mirrorStep_ = (mirrorStep_ + 1) % mirrorAngles.size();
-        break;
-    case Control::Relay:
-        relayStep_ = (relayStep_ + 1) % mirrorAngles.size();
-        break;
-    case Control::FilterMirror:
-        filterMirrorStep_ = (filterMirrorStep_ + 1) % filterMirrorAngles.size();
-        break;
-
-    case Control::None:
-        return false;
-    }
+    if(active_!=Control::None) return false;
+    auto c=aimedControl(direction);
+    if(!lab::dial(c).name || (c>=Control::Red && setup_.charge>=1)) return false;
+    active_=c;
+    raw_=target_=setup_.optics[c];
+    dragging_=snapped_=false;
     refreshScene();
     return true;
 }
 
-void Laboratory::setRGB(glm::vec3 rgb)
+void Laboratory::adjust(float dragFraction, float wheel, bool held)
 {
-    const auto value = glm::clamp(rgb, glm::vec3(0), glm::vec3(1));
-    if (setup_.rgb != value) {
-        setup_.rgb = value;
-        refreshScene();
+    if(active_==Control::None) return;
+    const auto d=lab::dial(active_);
+    bool released=dragging_ && !held;
+    dragging_=held;
+    // Keep an independent unsnapped pointer so small movements can leave a tick.
+    if(dragFraction!=0){
+        raw_=std::clamp(raw_+dragFraction*(d.high-d.low),d.low,d.high);
+        float tick=std::round(raw_/d.tick)*d.tick;
+        snapped_=std::abs(tick-raw_)<=d.tick*.085f;
+        target_=snapped_?tick:raw_;
     }
+    if(wheel!=0){
+        raw_=target_=std::clamp(target_+wheel*d.fine,d.low,d.high);
+        snapped_=false;
+    }
+    if(released && !moving()) refreshScene();
+}
+
+void Laboratory::resetDevice()
+{
+    if(active_==Control::None) return;
+    raw_=target_=lab::dial(active_).initial;
+    snapped_=false;
+}
+
+void Laboratory::finishAdjustment()
+{
+    if(active_==Control::None) return;
+    setup_.optics[active_]=target_;
+    active_=Control::None;
+    dragging_=snapped_=false;
+    refreshScene();
+}
+
+bool Laboratory::changePlate(int index,glm::vec3 direction)
+{
+    bool blue=area()==Area::Core;
+    if(index< -1 || index>=int(lab::plates.size()) || (blue && setup_.charge>=1) ||
+       aimedControl(direction)!=(blue?Control::BlueFilter:Control::Filter)) return false;
+    auto& mask=blue?setup_.blueFilters:setup_.filters;
+    mask=index<0?0:mask^(1u<<index);
+    refreshScene();
+    return true;
 }
 
 void Laboratory::toggleBlocker()
@@ -141,11 +210,32 @@ void Laboratory::toggleBlocker()
 void Laboratory::updateDoors(float seconds)
 {
     bool changed = false;
+    if(moving() && seconds>0){
+        auto& value=setup_.optics[active_];
+        auto d=lab::dial(active_);
+        float travel=seconds*3.2f*(d.high-d.low);
+        value=std::abs(target_-value)<=travel?target_:value+std::copysign(travel,target_-value);
+        changed=true;
+    }
+    if(!completed_ && seconds>0 && !changed && !dragging_ && (scene_.white() || setup_.charge>=1)){
+        float charging=std::min(seconds,(1-setup_.charge)*2.f);
+        setup_.charge=std::min(1.f,setup_.charge+charging*.5f);
+        setup_.reboot=std::min(1.f,setup_.reboot+(seconds-charging)/3.f);
+        if(setup_.charge>=1 && active_>=Control::Red) finishAdjustment();
+        completed_=setup_.reboot>=1;
+        changed=true;
+    }
+    if (!walked_ && stride_!=0 && seconds>0) {
+        stride_ -= std::clamp(stride_,-seconds*7.f,seconds*7.f);
+        if (stride_==0) walkPhase_=0;
+        changed=true;
+    }
+    walked_=false;
     if (reflectionUnlocked() && setup_.powerTime < lab::sunsetDuration) {
         setup_.powerTime = std::min(lab::sunsetDuration, setup_.powerTime + seconds);
         changed = true;
     }
-    for (auto* door : {&setup_.reflectionDoor, &setup_.filterDoor}) {
+    for (auto* door : {&setup_.reflectionDoor, &setup_.filterDoor, &setup_.prismDoor}) {
         if (door->unlocked && door->opening < 1.0f) {
             if (door == &setup_.reflectionDoor)
                 door->opening = std::clamp((setup_.powerTime - .85f) * 1.4f, 0.f, 1.f);

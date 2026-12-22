@@ -2,9 +2,12 @@
 #include <fstream>
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_JPEG
+#define STBI_ONLY_PNG
 #define STBI_NO_STDIO
 #include <stb_image.h>
 #include "dusk.hpp"
+#include "harbor.hpp"
+#include "volume.hpp"
 
 #include <glad/gl.h>
 #include <glm/common.hpp>
@@ -31,10 +34,14 @@ const char* shadowVertex = R"(#version 330 core
 layout (location = 0) in vec3 aPosition;
 uniform mat4 uModel;
 uniform mat4 uLightViewProjection;
+layout(location=2) in vec4 componentCenter;
+layout(location=3) in vec4 componentSize;
+uniform bool structure;
 
 void main()
 {
-    gl_Position = uLightViewProjection * uModel * vec4(aPosition, 1.0);
+    vec4 p=structure?vec4(componentCenter.xyz+aPosition*componentSize.xyz,1.):uModel*vec4(aPosition,1.);
+    gl_Position=uLightViewProjection*p;
 }
 )";
 
@@ -54,6 +61,14 @@ out vec3 vNormal;
 flat out vec3 objectSize;
 flat out vec3 objectX;
 flat out vec3 objectOffset;
+layout(location=2) in vec4 componentCenter;
+layout(location=3) in vec4 componentSize;
+layout(location=4) in vec4 componentColor;
+layout(location=5) in float componentMaterial;
+flat out float instanceMaterial;
+uniform bool structure;
+flat out vec4 finish;
+flat out vec2 surfaceParams;
 void main()
 {
     vec4 world = uModel * vec4(aPosition, 1.0);
@@ -62,6 +77,17 @@ void main()
     objectSize=vec3(length(uModel[0].xyz),length(uModel[1].xyz),length(uModel[2].xyz));
     objectX=normalize(uModel[0].xyz);
     objectOffset=uModel[3].xyz;
+    finish=componentColor;
+    instanceMaterial=componentMaterial;
+    surfaceParams=vec2(componentCenter.w,componentSize.w);
+    if(structure){
+        objectSize=componentSize.xyz;
+        objectX=vec3(1,0,0);
+        objectOffset=componentCenter.xyz;
+        vNormal=aNormal;
+        vPosition=objectOffset+aPosition*objectSize;
+        world=vec4(vPosition,1.);
+    }
     gl_ClipDistance[0] = dot(world, uClipPlane);
     gl_Position = uViewProjection * world;
 }
@@ -73,11 +99,22 @@ in vec3 vNormal;
 flat in vec3 objectSize;
 flat in vec3 objectX;
 flat in vec3 objectOffset;
+flat in vec4 finish;
+flat in vec2 surfaceParams;
+uniform bool structure;
 out vec4 fragColor;
 uniform vec3 uEye;
 uniform vec3 uColor;
 uniform float uEmission;
-uniform bool uTiled;
+flat in float instanceMaterial;
+uniform int uMaterial;
+uniform vec4 profiles[14];
+// Same order as Material. Keep optical glass out of the architectural glass path.
+const int PLAIN=0,EPOXY=1,PLASTER=2,COATING=3,ALUMINIUM=4,STEEL=5,COPPER=6,
+          POLYMER=7,RUBBER=8,CLOTH=9,PAPER=10,GLAZING=11,LAMINATE=12,TREAD=13;
+uniform sampler2DArray micro;
+vec3 brushAxis=vec3(0);
+float brushAmount=0.;
 uniform float uOpacity;
 uniform float uRoughness;
 uniform float uMetalness;
@@ -90,8 +127,8 @@ vec3 skyLight(vec3 dir,float lod){
     return textureLod(environment,st,lod).rgb;
 }
 uniform int uLightCount;
-uniform vec4 uLightPositions[12];
-uniform vec4 uLightColors[12];
+uniform vec4 uLightPositions[18];
+uniform vec4 uLightColors[18];
 uniform sampler2DArrayShadow uShadowMap;
 uniform int uSpotCount;
 uniform mat4 uLightViewProjection[4];
@@ -105,13 +142,16 @@ uniform vec3 uBeamSpotColor;
 uniform sampler2D uMirrorTexture;
 uniform vec3 uMirrorNormal;
 uniform vec2 uViewportSize;
-uniform sampler2D uFloor, uWindow, uRight;
+uniform sampler2D uFloor, uWindow, uRight, behindGlass;
+uniform mat4 uViewProjection;
+uniform bool opticalGlass;
 uniform float uNight, uLeftX;
 uniform bool uPlanar;
 uniform vec3 uSun;
-uniform int pathCount;
-uniform vec3 pathA[16], pathB[16], flux[16];
-uniform vec4 uBases[12];
+uniform int pathCount, splitPath, prismPath, corePath;
+uniform vec2 boots[2];
+uniform vec3 pathA[64], pathB[64], flux[64];
+uniform vec4 uBases[24];
 uniform int uBaseCount;
 
 float grain(vec2 p) {
@@ -132,6 +172,15 @@ vec3 evaluateLight(vec3 normal, vec3 viewDir, vec3 lightDir, vec3 color, float r
     float alphaSquared = pow(roughness, 4.0);
     float distributionDenom = nDotH * nDotH * (alphaSquared - 1.0) + 1.0;
     float distribution = alphaSquared / (3.141593 * distributionDenom * distributionDenom);
+    if(brushAmount>0.){
+        // Elliptical GGX lobe. The short axis follows the machining lines.
+        vec3 tangent=normalize(brushAxis-normal*dot(brushAxis,normal));
+        vec2 v=vec2(dot(halfway,tangent),dot(halfway,cross(normal,tangent)));
+        float ratio=1.-brushAmount;
+        v*=vec2(1./ratio,ratio)/sqrt(alphaSquared);
+        float q=dot(v,v)+nDotH*nDotH;
+        distribution=1./max(.00001,3.141593*alphaSquared*q*q);
+    }
     float k = pow(roughness + 1.0, 2.0) / 8.0;
     float geometry = nDotV / (nDotV * (1.0 - k) + k) * nDotL / (nDotL * (1.0 - k) + k);
     vec3 f0 = mix(vec3(0.04), color, metal);
@@ -194,53 +243,124 @@ void main()
 {
     vec3 normal = normalize(vNormal);
     vec3 viewDir = normalize(uEye - vPosition);
-    vec3 color = uColor;
-    float roughness = uRoughness;
+    vec3 color = structure?finish.rgb:uColor;
+    float roughness = structure?surfaceParams.y:uRoughness;
+    float emission=structure?max(0.,finish.w):uEmission;
+    float metallic=structure?surfaceParams.x:uMetalness;
     bool lab=vPosition.z > -20.65;
     bool spectrum=!lab;
-    bool slab=uTiled && normal.y>.8;
+    bool gallery=vPosition.z < -35.68;
+    bool core=vPosition.z < -53.5;
+    int pathFirst=core?corePath:gallery?prismPath:(spectrum?splitPath:0);
+    int pathLast=core?pathCount:gallery?corePath:(spectrum?prismPath:splitPath);
+    int mat=structure?int(instanceMaterial+.5):uMaterial;
+    bool slab=mat==EPOXY && normal.y>.8;
     bool facade=uOpacity<1. && abs(normal.x)>.99 && abs(vPosition.x-uLeftX)<.08;
     bool rightPane=uOpacity<1. && abs(vPosition.x-5.17)<.05 && uLeftX>1. && vPosition.z > -20.6;
-    metal=uMetalness;
+    metal=metallic;
     float cavity=1.;
-    if(texturesOn && uEmission==0. && uOpacity==1. && roughness>.11){
-        // Keep moving equipment in its own basis; floor panels share world UVs.
-        vec3 t=abs(dot(normal,objectX))>.8?normalize(cross(objectX,vec3(0,1,0))):objectX;
-        t=normalize(t-normal*dot(t,normal));
+    float glazingDust=0.;
+    if(texturesOn && mat==GLAZING){
+        // A narrow accumulation near the sill and sparse wiping traces at hand height.
+        vec2 st=vec2(vPosition.z,vPosition.y);
+        float sill=1.-smoothstep(.23,.52,st.y);
+        float touch=1.-smoothstep(.02,.29,abs(st.y-1.29));
+        float marks=texture(baseMap,vec3(st*vec2(.28,1.25),1)).r;
+        float flecks=texture(micro,vec3(st*.82,GLAZING)).a;
+        glazingDust=(.04*sill+.021*touch)*smoothstep(.16,.36,marks)+.048*flecks*(.2+touch);
+    }
+    if(texturesOn && mat>PLAIN && mat!=GLAZING && emission==0. && uOpacity==1. && roughness>.11){
+        // Profile indices correspond to Material in materials.hpp.
+        vec4 spec=profiles[mat];
+        bool brushed=mat>=ALUMINIUM && mat<=COPPER;
+        bool wall=mat==PLASTER,paint=mat==COATING;
+        vec3 ref=abs(dot(normal,objectX))>.85?cross(objectX,abs(objectX.y)>.85?vec3(0,0,1):vec3(0,1,0)):objectX;
+        vec3 t=normalize(ref-normal*dot(ref,normal));
         vec3 b=cross(normal,t);
-        vec3 local=slab?vPosition:vPosition-objectOffset;
+        vec3 local=vPosition-objectOffset;
         vec2 st=vec2(dot(t,local),dot(b,local));
-        bool housing=all(lessThan(objectSize,vec3(2.))) && objectSize.x>.59 &&
-                     objectSize.z>.59 && objectSize.y>.2 && objectOffset.y<1.;
-        bool hardware=housing && !slab;
-        bool trim=!slab && !hardware && (metal>.1 || min(objectSize.x,objectSize.z)<.19);
-        if(trim) metal=max(metal,.38);
-        float layer=slab?0.:(hardware?2.:1.);
-        vec3 coord=vec3(st/(slab?2.72:hardware?.94:2.8),layer);
+        // Do not seed by position on moving leaves and instrument heads.
+        vec2 key=structure && (wall || slab)?objectOffset.xz+objectOffset.y:objectSize.xz+objectSize.y;
+        vec2 offset=vec2(grain(key),grain(key+8.37));
+        vec2 small=st/spec.z+offset;
+        vec4 fine=texture(micro,vec3(small,mat));
+        bool tread=mat==TREAD;
+        float layer=mat==EPOXY?0.:tread?2.:1.;
+        float period=mat==EPOXY?2.85:wall?2.5:tread?.82:1.26;
+        vec2 uv=st/period+offset;
+        if(brushed) uv=st*vec2(.37,2.8)+offset;
+        vec3 coord=vec3(uv,layer);
         vec3 albedo=texture(baseMap,coord).rgb;
         vec3 arm=texture(armMap,coord).rgb;
         vec3 map=texture(normalMap,coord).rgb*2.-1.;
-        float base=slab?.056:hardware?.035:.236;
-        float value=dot(albedo,vec3(.25,.6,.15))/base;
-        color*=mix(1.,clamp(value,.35,2.15),slab?.45:hardware?.21:trim?.11:.29);
-        color*=mix(vec3(1.),albedo/max(.015,dot(albedo,vec3(.25,.6,.15))),.08);
-        cavity=mix(1.,arm.r,.68);
-        metal=max(metal,arm.b*(hardware?.72:.12));
-        roughness=clamp((slab?.385:roughness)+(arm.g-(slab?.68:hardware?.59:.77))*.48,.19,.89);
-        normal=normalize(normal+(t*map.x+b*map.y)*(slab?.21:hardware?.23:trim?.13:.31));
-        if(slab){
-            vec2 uv=st/1.36;
-            vec2 edge=abs(fract(uv+.5)-.5);
-            vec2 aa=fwidth(uv);
-            vec2 seam=1.-smoothstep(vec2(.006)-aa,vec2(.006)+aa,edge);
-            float grout=max(seam.x,seam.y);
-            color*=mix(1.,.34,grout);
-            roughness=mix(roughness,.91,grout);
+        float base=mat==EPOXY?.056:tread?.035:.236;
+        float variation=clamp(dot(albedo,vec3(.25,.6,.15))/base,.31,2.18)-1.;
+        float fleck=fine.b-.5;
+        float scratch=fine.a;
+        float mottling=wall?.28:mat==EPOXY?.27:brushed?.115:mat==RUBBER?.16:.103;
+        color*=1.+variation*mottling+fleck*(mat==CLOTH?.64:brushed?.36:.29);
+        float spread=arm.g-(mat==EPOXY?.68:tread?.59:.77);
+        roughness=spec.x+spread*(wall?.32:.18)+fleck*.28;
+        metal=spec.y;
+        cavity=mix(1.,arm.r,wall?.74:.43);
+        // The second, rotated scale crosses panel boundaries to avoid repeating tiles.
+        if(slab || wall){
+            vec2 plane=slab?vPosition.xz:vec2(dot(t,vPosition),dot(b,vPosition));
+            vec2 large=mat2(.8,.6,-.6,.8)*plane*.137;
+            vec3 stain=texture(baseMap,vec3(large,layer)).rgb;
+            float cloud=clamp(dot(stain,vec3(.25,.6,.15))/base-1.,-.58,.62);
+            color*=1.+.15*cloud+.063*(offset.x-.5);
+            roughness+=.095*cloud;
+            if(wall){
+                float dust=exp(-max(vPosition.y,0.)*3.4);
+                color*=1.-.29*dust;
+                cavity*=1.-.14*dust;
+            }
         }
+        if(brushed){
+            brushAxis=t;
+            brushAmount=mat==ALUMINIUM?.49:mat==STEEL?.34:.26;
+            float grainLine=texture(micro,vec3(small*vec2(.27,.59),mat)).b-.5;
+            roughness+=.12*grainLine+.18*scratch;
+            color*=1.+.11*grainLine+.26*scratch;
+        }
+        if(structure && (paint || brushed || slab)){
+            // Distance to the two edges of the current box face, in metres.
+            vec3 room=objectSize*.5-abs(local)+abs(normal)*100.;
+            float rim=max(0.,min(room.x,min(room.y,room.z)));
+            float lip=1.-smoothstep(.001,.009,rim);
+            float grime=exp(-rim*29.)*(.5+.5*abs(variation));
+            color*=1.-.21*grime;
+            roughness+=.11*grime;
+            if(paint || brushed){
+                float worn=lip*smoothstep(.04,.46,variation+fleck*.9);
+                color=mix(color,vec3(.48,.49,.50),worn*.48);
+                metal=mix(metal,.74,worn);
+                roughness=mix(roughness,.28,worn);
+            }else{
+                color*=1.-.23*lip;
+                roughness+=gallery?(core?.11:.30):spectrum?.07:0.;
+            }
+        }
+        if(paint || mat==POLYMER){
+            color*=1.+.17*scratch;
+            if(structure && abs(normal.z)>.99 && objectSize.x<.24 && objectOffset.y>1. && objectOffset.y<1.7){
+                vec2 finger=local.xy*vec2(4.8,4.2)+vec2(.47,.31);
+                float oil=texture(micro,vec3(finger,GLAZING)).a;
+                roughness-=.16*oil;
+                color*=1.+.085*oil;
+            }
+        }
+        if(mat==EPOXY || mat==LAMINATE) color*=1.-.42*scratch;
+        if(mat==CLOTH) color+=vec3(.025,.035,.042)*pow(1.-max(0.,dot(normal,viewDir)),3.);
+        roughness=clamp(roughness,.17,.96);
+        vec2 slope=map.xy*(wall?.24:slab?.13:tread?.34:brushed?.045:.055)+spec.w*(fine.rg*2.-1.);
+        normal=normalize(normal+t*slope.x+b*slope.y);
     }
     // Mip-filtered sky probe, modulated by window exposure and room bounce.
     float exposure=clamp(.56-.052*vPosition.x,.14,.94);
     if(vPosition.z < -8.14 && lab) exposure=.85;
+    if(gallery) exposure=core?.12:.035;
     vec3 diffuseSky=skyLight(normalize(normal+vec3(-.68,.38,.06)),6.7);
     vec3 reflection=reflect(-viewDir,normal);
     vec3 env=skyLight(reflection,1.5+roughness*5.8);
@@ -255,11 +375,13 @@ void main()
     for (int i = 0; i < uLightCount; ++i) {
         vec3 delta = uLightPositions[i].xyz - vPosition;
         float distanceSquared = max(dot(delta, delta), 0.01);
+        if(distanceSquared>=uLightColors[i].w*uLightColors[i].w) continue;
         vec3 lightDir = delta * inversesqrt(distanceSquared);
         float power = uLightPositions[i].w * falloff(distanceSquared, uLightColors[i].w);
         lighting += uLightColors[i].rgb * power * evaluateLight(normal, viewDir, lightDir, color, roughness);
     }
 
+    if(spectrum && !gallery) lighting+=color*vec3(.112,.148,.165);
     for (int i = 0; i < uSpotCount; ++i) {
         vec3 toSpot = uSpotPositions[i].xyz - vPosition;
         float distanceSquared = max(dot(toSpot, toSpot), 0.01);
@@ -271,20 +393,36 @@ void main()
                       * evaluateLight(normal, viewDir, lightDir, color, roughness);
         }
     }
-    if(spectrum){
-        lighting+=color*vec3(.028,.056,.18)*clamp(.72-.06*vPosition.x,.1,1.);
-        // A finite line emitter approximation. Use the traced ends so shadows cut
-        // both the visible ray and the light it casts on nearby surfaces.
-        for(int i=0;i<pathCount;++i){
+    if(gallery) lighting*=core?vec3(.93,.94,1.):vec3(.58,.68,.92);
+    if(gallery && !core) lighting+=color*vec3(.014,.031,.059);
+    if(core && vPosition.y>3.) lighting+=color*vec3(.062,.073,.096);
+    if(!lab && !gallery){
+        lighting+=color*vec3(.075,.104,.136)*clamp(.72-.06*vPosition.x,.1,1.);
+    }
+    // Limit illumination to the actual ray segments in this room.
+    if(abs(vPosition.y-1.44)<1.92 && (spectrum || vPosition.z>-8.4)){
+        for(int i=pathFirst;i<pathLast;++i){
             vec3 axis=pathB[i]-pathA[i];
             float t=clamp(dot(vPosition-pathA[i],axis)/max(dot(axis,axis),1e-6),0.,1.);
             vec3 delta=pathA[i]+t*axis-vPosition;
             float d2=dot(delta,delta);
-            float wrap=max(.0,dot(normal,delta)*inversesqrt(d2+.0001));
-            float weight=(.06+.94*wrap)*max(0.,1.-d2*.29)/(.14+d2);
-            lighting+=flux[i]*color*weight*.65;
-            float r=distance(vPosition,pathB[i]);
-            lighting+=flux[i]*exp(-r*r*76.)*1.35*step(.001,-dot(axis,normal));
+            if(d2>3.5) continue;
+            vec3 dir=axis*inversesqrt(max(dot(axis,axis),1e-6));
+            float facing=max(0.,-dot(dir,normal));
+            float wrap=max(0.,dot(normal,delta)*inversesqrt(d2+.0001));
+            float weight=(.034+.966*wrap)*max(0.,1.-d2*.29)/(.14+d2);
+            vec3 toEnd=vPosition-pathB[i];
+            // A narrow direct hit and a broader spill on cloth and housings.
+            float r2=dot(toEnd,toEnd);
+            float hit=gallery && !core && i>prismPath ? facing*2.25*exp(-r2*82.)
+                  : facing*(3.2*exp(-r2*710.)+.51*exp(-r2*47.));
+            float spill=(1.-smoothstep(.0,.115,dot(toEnd,dir)))
+                        *(1.-smoothstep(.0,.18,dot(pathA[i]-vPosition,dir)));
+            lighting+=flux[i]*(color*weight*(spectrum?.52:.28)*spill+hit);
+            if(metal>.15 && d2>.0001){
+                float spec=max(0.,dot(reflection,delta*inversesqrt(d2)));
+                lighting+=flux[i]*F*pow(spec,42.)*.36/(.12+d2);
+            }
         }
     }
     if(lab){
@@ -299,23 +437,29 @@ void main()
             vec3 hit=vPosition+reflected*((-7.91-vPosition.x)/reflected.x);
             float edge=min(2.1-abs(hit.y-2.36),8.-abs(hit.z));
             lighting+=mix(vec3(.67,.32,.29),vec3(.14,.19,.48),uNight)*smoothstep(-.5,.55,edge)
-                     *(.055+uMetalness*.38)*(1.-roughness);
+                     *(.055+metallic*.38)*(1.-roughness);
         }
     }
     {
         if(slab && uPlanar){
             vec2 uv=gl_FragCoord.xy/uViewportSize+normal.xz*.021;
             float fresnel=pow(1.-clamp(dot(viewDir,normal),0.,1.),4.);
-            lighting+=textureLod(uFloor,uv,roughness*5.).rgb
-                     *(.082+.34*fresnel)*(1.-smoothstep(.56,.9,roughness));
+            lighting+=textureLod(uFloor,uv,roughness*5.8).rgb
+                     *(.043+.196*fresnel)*(1.-smoothstep(.48,.87,roughness));
             // Approximate near-field occlusion from the actual pedestal footprints.
             float gap=vPosition.z < -8.14 ? 2.-abs(vPosition.x-3.2) : 8.-max(abs(vPosition.x),abs(vPosition.z));
-            if(spectrum) gap=min(7.9-abs(vPosition.x-3.2),6.5-abs(vPosition.z+27.2));
+            if(core) gap=min(7.9-abs(vPosition.x-3.2),8.-abs(vPosition.z+61.7));
+            else if(gallery) gap=min(7.9-abs(vPosition.x-3.2),7.8-abs(vPosition.z+43.5));
+            else if(spectrum) gap=min(7.9-abs(vPosition.x-3.2),6.5-abs(vPosition.z+27.2));
             for(int i=0;i<uBaseCount;i++){
                 vec4 base=uBases[i];
                 gap=min(gap,length(max(abs(vPosition.xz-base.xy)-base.zw,vec2(0))));
             }
-            lighting*=1.-.65*exp(-max(gap,0.)*9.);
+            gap=max(gap,0.);
+            float contact=.40*exp(-gap*26.)+.30*exp(-gap*5.4);
+            float stepDist=min(distance(vPosition.xz,boots[0]),distance(vPosition.xz,boots[1]));
+            contact=max(contact,.76*exp(-38.*stepDist*stepDist)+.16*exp(-5.*stepDist*stepDist));
+            lighting*=1.-contact;
         }
         if(lab && uPlanar && uOpacity==1. && uSun.y>0.){
             // Jittered single scattering through the sun's orthographic shadow map.
@@ -330,7 +474,7 @@ void main()
             lighting+=smoothstep(0.,.09,uSun.y)*vec3(1.,.48,.24)*phase*scatter*length(uEye-vPosition)*.0011;
         }
     }
-    lighting += uEmission * uColor;
+    lighting += emission * (structure?finish.rgb:uColor) * (gallery?.85:.94);
 
     vec3 fromSpot = vPosition - uBeamSpotCenter;
     float planeDistance = dot(fromSpot, uBeamSpotNormal);
@@ -350,11 +494,36 @@ void main()
         opacity = min(opacity + 0.30 * edge, 0.8);
     }
     vec3 displayColor = lighting;
-    if((facade || rightPane) && uPlanar){
+    if((facade || rightPane) && uPlanar && uEye.z > -37.){
         displayColor=rightPane ? texture(uRight,gl_FragCoord.xy/uViewportSize).rgb : texture(uWindow,gl_FragCoord.xy/uViewportSize).rgb;
-        opacity=.072+.54*pow(1.-min(1.,abs(dot(normal,viewDir))),4.);
+        float fresnel=.045+.68*pow(1.-clamp(abs(dot(normal,viewDir)),0.,1.),5.);
+        opacity=fresnel+.027+.027*uNight;
+        displayColor=mix(displayColor,lighting,.07);
     }
-    if(spectrum && uOpacity>.2 && uOpacity<.9 && uPlanar && uLeftX < -4. && uLeftX > -6.){
+    if(glazingDust>0.){
+        opacity+=glazingDust;
+        displayColor=mix(displayColor,vec3(.52,.53,.56),glazingDust*1.6);
+    }
+    if(opticalGlass){
+        float edge=pow(1.-clamp(abs(dot(viewDir,normal)),0.,1.),4.);
+        vec3 transmission=refract(-viewDir,normal,1./1.56);
+        float facet=clamp(.48+.39*normal.x+.18*normal.y,0.,1.);
+        vec3 tint=mix(vec3(.04,.14,.29),vec3(.19,.64,.77),facet);
+        float streak=pow(clamp(.5+.5*reflection.y,0.,1.),12.);
+        vec3 bent=skyLight(transmission,2.);
+        if(uPlanar){
+            // Short screen-space deflection, with less displacement at the silhouette.
+            vec4 projected=uViewProjection*vec4(vPosition+.093*transmission,1.);
+            vec2 uv=gl_FragCoord.xy/uViewportSize;
+            vec2 shift=clamp(.5*projected.xy/max(.01,projected.w)+.5-uv,vec2(-.026),vec2(.026));
+            bent=texture(behindGlass,uv+shift*(1.-edge)).rgb;
+        }
+        float fresnel=.048+.89*edge;
+        displayColor=.14*lighting+.36*tint+mix(bent,skyLight(reflection,1.),fresnel)
+                    +streak*vec3(.19,.38,.53)+edge*vec3(.23,.48,.62);
+        opacity=.47+.41*edge;
+    }
+    if(uEye.z > -37. && !gallery && spectrum && uOpacity>.2 && uOpacity<.9 && uPlanar && uLeftX < -4. && uLeftX > -6.){
         float grazing=pow(1.-clamp(abs(dot(normal,viewDir)),0.,1.),5.);
         float fresnel=.045+.955*grazing;
         vec3 reflected=texture(uRight,gl_FragCoord.xy/uViewportSize).rgb;
@@ -363,48 +532,17 @@ void main()
     }
     if (dot(normal, uMirrorNormal) > 0.999) {
         vec3 reflected = texture(uMirrorTexture, gl_FragCoord.xy / uViewportSize).rgb;
-        displayColor = mix(displayColor, reflected, 0.94) * vec3(0.975, 0.991, 1.0);
+        float silver=mix(.927,.992,grazing);
+        displayColor=mix(displayColor,reflected,silver)*vec3(.974,.992,1.);
+        // The glass surface catches a small fraction of the incident beam.
+        for(int i=pathFirst;i<pathLast;++i){
+            vec3 d=vPosition-pathB[i];
+            displayColor+=flux[i]*(1.34*exp(-dot(d,d)*960.)+.14*exp(-dot(d,d)*78.));
+        }
     }
     // Do not propagate an invalid sample through mirrors and downsampled bloom.
     if(any(isnan(displayColor)) || any(isinf(displayColor))) displayColor=uColor*.12;
     fragColor = vec4(clamp(displayColor,0.,128.), opacity);
-}
-)";
-
-const char* beamVertex = R"(#version 330 core
-uniform mat4 uViewProjection;
-uniform vec3 uStart;
-uniform vec3 uEnd;
-uniform vec3 uSide;
-uniform vec4 uClipPlane;
-out float vAcross;
-
-void main()
-{
-    const vec2 corners[4] = vec2[4](vec2(0.0, -1.0), vec2(0.0, 1.0),
-                                   vec2(1.0, -1.0), vec2(1.0, 1.0));
-    vec2 corner = corners[gl_VertexID];
-    vec3 world = mix(uStart, uEnd, corner.x) + uSide * corner.y;
-    vAcross = corner.y;
-    gl_ClipDistance[0] = dot(vec4(world, 1.0), uClipPlane);
-    gl_Position = uViewProjection * vec4(world, 1.0);
-}
-)";
-
-const char* beamFragment = R"(#version 330 core
-in float vAcross;
-out vec4 fragColor;
-uniform vec3 uColor;
-
-void main()
-{
-    float x = abs(vAcross);
-    float antialias = max(fwidth(vAcross), 0.015);
-    float core = 1.0 - smoothstep(0.085 - antialias, 0.15 + antialias, x);
-    float halo = exp(-5.0 * x * x) * (1.0 - smoothstep(0.58, 1.0, x));
-    float peak = max(uColor.r, max(uColor.g, uColor.b));
-    fragColor = vec4(2.25*mix(uColor, vec3(peak), 0.27 * core),
-                     0.71 * core + 0.12 * halo);
 }
 )";
 
@@ -455,6 +593,11 @@ GLuint makeProgram(const char* vertexSource, const char* fragmentSource)
     glDeleteProgram(program);
     throw std::runtime_error("Shader link failed: " + log);
 }
+
+struct BeamInstance {
+    glm::vec3 start, end, color;
+    float spread;
+};
 
 struct Vertex {
     glm::vec3 position;
@@ -535,6 +678,46 @@ void appendSphere(std::vector<Vertex>& vertices)
     }
 }
 
+// Revolve a chamfered profile about local Y. Each profile edge has its own
+// normal so flat end caps stay flat and the barrel is smooth around the axis.
+void appendLathe(std::vector<Vertex>& vertices, float bore)
+{
+    constexpr int slices = 48;
+    const float rim=bore>.47f?.495f:.472f;
+    const glm::vec2 profile[] = {{bore,-.5f},{rim,-.5f},{.5f,-.43f},
+                                 {.5f,.43f},{rim,.5f},{bore,.5f},{bore,-.5f}};
+    for (int i=0; i<slices; ++i) {
+        for (int j=0; j<(bore>0 ? 6 : 5); ++j) {
+            const auto d = profile[j+1]-profile[j];
+            for (int k : quadIndices) {
+                const float a = glm::two_pi<float>()*(i+(k>=2))/slices;
+                const auto p = profile[j+(k==1 || k==2)];
+                const glm::vec3 radial(glm::cos(a),0,glm::sin(a));
+                vertices.push_back({radial*p.x+glm::vec3(0,p.y,0),
+                                    glm::normalize(radial*d.y-glm::vec3(0,d.x,0))});
+            }
+        }
+    }
+}
+
+// Conservative sphere test, also valid for reflected and orthographic views.
+struct Frustum {
+    glm::vec4 planes[6];
+    explicit Frustum(const glm::mat4& vp) {
+        const auto m=glm::transpose(vp);
+        for(int i=0;i<6;++i){
+            const auto p=m[3]+(i%2 ? -m[i/2] : m[i/2]);
+            planes[i]=p/glm::length(glm::vec3(p));
+        }
+    }
+    bool visible(const Box& b) const {
+        const float radius=.5f*glm::length(b.size);
+        for(auto p : planes)
+            if(glm::dot(p,glm::vec4(b.center,1)) < -radius) return false;
+        return true;
+    }
+};
+
 template <typename Draw>
 void drawPlayerParts(const Scene& scene, const Draw& draw)
 {
@@ -543,15 +726,18 @@ void drawPlayerParts(const Scene& scene, const Draw& draw)
     }
     const auto pose = glm::rotate(glm::translate(glm::mat4(1.0f), scene.player->feet()),
                                   scene.player->yaw, glm::vec3(0, 1, 0));
-    for (const auto& part : playerParts) {
-        draw(glm::translate(pose, part.center), part);
-    }
+    visitSuit(*scene.player,[&](const PlayerPart& part){
+        draw(glm::rotate(glm::translate(pose,part.center),part.pitch,glm::vec3(1,0,0)),part);
+    });
 }
 
 glm::mat4 boxPose(const Box& box)
 {
     const auto translation = glm::translate(glm::mat4(1.0f), box.center);
-    return glm::rotate(translation, box.yaw, glm::vec3(0, 1, 0));
+    auto pose=glm::rotate(translation, box.yaw, glm::vec3(0, 1, 0));
+    if(box.axis==Axis::X) return glm::rotate(pose,-glm::half_pi<float>(),glm::vec3(0,0,1));
+    if(box.axis==Axis::Z) return glm::rotate(pose,glm::half_pi<float>(),glm::vec3(1,0,0));
+    return pose;
 }
 
 glm::vec4 mirrorPlane(const Box& mirror)
@@ -601,27 +787,48 @@ bool mirrorVisible(const Box& mirror, glm::vec4 plane, const glm::mat4& viewProj
 
 } // namespace
 
+unsigned hudProgram(const char* v,const char* f){return makeProgram(v,f);}
+
 struct Renderer::Lighting {
     float time = 0;
     float night = 0;
     float leftX = 0;
     glm::vec3 sun{};
-    int spotCount = 0;
+    int spotCount = 0, beamCount = 0, planeCount = 0;
     int lightCount = 0;
     std::array<glm::mat4, maxSpots> matrices{};
     std::array<glm::vec4, maxSpots> spotPositions{}, spotDirections{}, spotColors{};
     std::array<float, maxSpots> spotRange{};
-    std::array<glm::vec4, 12> lightPositions{}, lightColors{};
+    std::array<glm::vec4, 18> lightPositions{}, lightColors{};
 };
+
+Renderer::Range Renderer::meshRange(const Box& box) const
+{
+    switch(box.mesh){
+    case Mesh::Guide: return guide_;
+    case Mesh::Prism: return prism_;
+    case Mesh::Cylinder: return cylinder_;
+    case Mesh::Ring: return ring_;
+    case Mesh::ThinRing: return thinRing_;
+    case Mesh::Sphere: return {cubeVertexCount+bevelVertexCount_,sphereVertexCount_};
+    case Mesh::Hidden: return {0,0};
+    default: return box.bevel ? Range{cubeVertexCount,bevelVertexCount_} : Range{0,cubeVertexCount};
+    }
+}
 
 Renderer::~Renderer()
 {
+    glDeleteProgram(textProgram_);
+    glDeleteTextures(1,&records_);
+    glDeleteTextures(1,&blocks_);
     glDeleteProgram(sky_);
     glDeleteProgram(dust_);
     glDeleteProgram(finish_);
     glDeleteTextures(1,&hdr_);
+    glDeleteTextures(1,&refraction_);
     glDeleteTextures(1,&depth_);
     glDeleteTextures(3,maps_.data());
+    glDeleteTextures(1,&micro_);
     glDeleteSamplers(1,&rawDepthSampler_);
     glDeleteTextures(1,&environment_);
     glDeleteTextures(1,&display_);
@@ -629,14 +836,18 @@ Renderer::~Renderer()
     glDeleteProgram(aa_);
     glDeleteFramebuffers(1,&hdrFbo_);
     glDeleteTextures(static_cast<GLsizei>(reflectionTextures_.size()), reflectionTextures_.data());
-    glDeleteRenderbuffers(1, &reflectionDepth_);
+    glDeleteTextures(1, &reflectionDepth_);
     glDeleteFramebuffers(1, &reflectionFramebuffer_);
     glDeleteTextures(1, &shadowMap_);
     glDeleteFramebuffers(1, &shadowFramebuffer_);
     glDeleteBuffers(1, &vertexBuffer_);
+    glDeleteVertexArrays(1,&componentVao_);
+    glDeleteBuffers(1,&componentBuffer_);
     glDeleteVertexArrays(1, &vertexArray_);
     glDeleteProgram(shadowProgram_);
     glDeleteProgram(beamProgram_);
+    glDeleteBuffers(1,&beamBuffer_);
+    glDeleteVertexArrays(1,&beamVao_);
     glDeleteProgram(boxProgram_);
 }
 
@@ -644,6 +855,13 @@ void Renderer::loadMaterials(const std::filesystem::path& folder)
 {
     const char* names[]={"smooth_concrete_floor","grey_plaster","metal_plate"};
     const char* kinds[]={"diff","nor_gl","arm"};
+    const auto detail=materials::bake();
+    glGenTextures(1,&micro_);
+    glBindTexture(GL_TEXTURE_2D_ARRAY,micro_);
+    glTexImage3D(GL_TEXTURE_2D_ARRAY,0,GL_RGBA8,materials::resolution,materials::resolution,
+                 materials::count,0,GL_RGBA,GL_UNSIGNED_BYTE,detail.data());
+    glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MIN_FILTER,GL_LINEAR_MIPMAP_LINEAR);
+    glGenerateMipmap(GL_TEXTURE_2D_ARRAY);
     glGenTextures(3,maps_.data());
     stbi_set_flip_vertically_on_load(true);
     for(int m=0;m<3;++m){
@@ -672,6 +890,35 @@ void Renderer::loadMaterials(const std::filesystem::path& folder)
 void Renderer::initialize(const std::filesystem::path& materials)
 {
     loadMaterials(materials);
+    std::ifstream stream(materials.parent_path()/"records.png",std::ios::binary);
+    std::vector<unsigned char> bytes((std::istreambuf_iterator<char>(stream)),{});
+    int w=0,h=0;
+    auto data=stbi_load_from_memory(bytes.data(),int(bytes.size()),&w,&h,nullptr,4);
+    if(!data) throw std::runtime_error("Missing or invalid assets/records.png");
+    glGenTextures(1,&records_);
+    glBindTexture(GL_TEXTURE_2D,records_);
+    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,w,h,0,GL_RGBA,GL_UNSIGNED_BYTE,data);
+    stbi_image_free(data);
+    glGenerateMipmap(GL_TEXTURE_2D);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR_MIPMAP_LINEAR);
+    textProgram_=makeProgram(dusk::fullscreen,R"(#version 330 core
+in vec2 uv;
+out vec4 frag;
+uniform sampler2D sheet;
+uniform vec2 size;
+uniform float row, opacity, cinema, cut;
+void main(){
+    float s=min(size.x/1710.,size.y/1080.);
+    vec2 p=(uv-vec2(.5,.136))*size/s/vec2(1536.,180.)+.5;
+    vec4 ink=texture(sheet,vec2(p.x,(p.y+10.-row)/11.));
+    if(any(lessThan(p,vec2(0))) || any(greaterThan(p,vec2(1)))) ink=vec4(0);
+    float bar=cinema*(1.-step(.054,min(uv.y,1.-uv.y)));
+    float shade=(1.-smoothstep(.07,.31,uv.y))*.79*opacity;
+    float a=max(max(shade,bar),cut);
+    float t=ink.a*opacity*(1.-cut);
+    frag=vec4(mix(vec3(.009,.016,.032)*a,ink.rgb,t),a+(1.-a)*t);
+}
+)");
     glGenSamplers(1,&rawDepthSampler_);
     glSamplerParameteri(rawDepthSampler_,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
     glSamplerParameteri(rawDepthSampler_,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
@@ -687,18 +934,33 @@ void Renderer::initialize(const std::filesystem::path& materials)
     glBindTexture(GL_TEXTURE_2D,0);
     aa_=makeProgram(dusk::fullscreen,dusk::fxaa);
     sky_ = makeProgram(dusk::fullscreen,dusk::sky);
+    auto blocks=harbor::build();
+    glGenTextures(1,&blocks_);
+    glActiveTexture(GL_TEXTURE12);
+    glBindTexture(GL_TEXTURE_2D,blocks_);
+    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA32F,harbor::side*harbor::stride,harbor::side,0,GL_RGBA,GL_FLOAT,blocks.data());
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+    glUseProgram(sky_);
+    glUniform1i(glGetUniformLocation(sky_,"blocks"),12);
+    glActiveTexture(GL_TEXTURE0);
     dust_ = makeProgram(dusk::motes,dusk::dust);
     finish_ = makeProgram(dusk::fullscreen,dusk::finalPass);
     glGenFramebuffers(1,&hdrFbo_);
     glGenTextures(1,&hdr_);
+    glGenTextures(1,&refraction_);
     glGenTextures(1,&depth_);
     boxProgram_ = makeProgram(boxVertex, boxFragment);
-    beamProgram_ = makeProgram(beamVertex, beamFragment);
+    glUseProgram(boxProgram_);
+    static_assert(materials::count==14 && sizeof(materials::Profile)==4*sizeof(float));
+    glUniform4fv(glGetUniformLocation(boxProgram_,"profiles[0]"),materials::count,&materials::library[0].roughness);
+    glUniform1i(glGetUniformLocation(boxProgram_,"micro"),13);
+    beamProgram_ = makeProgram(volume::vertex, volume::fragment);
     shadowProgram_ = makeProgram(shadowVertex, shadowFragment);
     auto boxUniform = [&](const char* name) { return glGetUniformLocation(boxProgram_, name); };
     auto beamUniform = [&](const char* name) { return glGetUniformLocation(beamProgram_, name); };
     boxUniforms_ = {boxUniform("uModel"), boxUniform("uNormalMatrix"), boxUniform("uViewProjection"),
-                    boxUniform("uEye"), boxUniform("uColor"), boxUniform("uEmission"), boxUniform("uTiled"),
+                    boxUniform("uEye"), boxUniform("uColor"), boxUniform("uEmission"), boxUniform("uMaterial"),
                     boxUniform("uOpacity"), boxUniform("uRoughness"), boxUniform("uMetalness"),
                     boxUniform("uLightCount"), boxUniform("uLightPositions[0]"), boxUniform("uLightColors[0]"),
                     boxUniform("uShadowMap"), boxUniform("uSpotCount"), boxUniform("uLightViewProjection[0]"),
@@ -707,8 +969,8 @@ void Renderer::initialize(const std::filesystem::path& materials)
                     boxUniform("uBeamSpotCenter"), boxUniform("uBeamSpotNormal"), boxUniform("uBeamSpotColor"),
                     boxUniform("uClipPlane"), boxUniform("uMirrorTexture"), boxUniform("uMirrorNormal"),
                     boxUniform("uViewportSize")};
-    beamUniforms_ = {beamUniform("uViewProjection"), beamUniform("uStart"), beamUniform("uEnd"),
-                     beamUniform("uSide"), beamUniform("uColor"), beamUniform("uClipPlane")};
+    beamUniforms_ = {beamUniform("vp"),beamUniform("plane"),beamUniform("inverseVP"),
+                     beamUniform("eye"),beamUniform("opaque"),beamUniform("time")};
     shadowUniforms_ = {glGetUniformLocation(shadowProgram_, "uModel"),
                        glGetUniformLocation(shadowProgram_, "uLightViewProjection")};
 
@@ -718,6 +980,38 @@ void Renderer::initialize(const std::filesystem::path& materials)
     bevelVertexCount_ = static_cast<int>(vertices.size()) - cubeVertexCount;
     appendSphere(vertices);
     sphereVertexCount_ = static_cast<int>(vertices.size()) - cubeVertexCount - bevelVertexCount_;
+    auto lathe = [&](float bore){
+        int start=static_cast<int>(vertices.size());
+        appendLathe(vertices,bore);
+        return Range{start,static_cast<int>(vertices.size())-start};
+    };
+    cylinder_=lathe(0);
+    ring_=lathe(.423f);
+    thinRing_=lathe(.488f);
+    // Same supporting planes as the optical tracer, rotated by boxPose.
+    prism_.first=static_cast<int>(vertices.size());
+    const glm::vec3 halfHeight(0,.5f,0);
+    glm::vec3 corner[3];
+    for(int i=0;i<3;++i) corner[i]=-2.f*lab::prismRadius*lab::prismNormal(i,0);
+    for(int i=0;i<3;++i){
+        auto a=corner[(i+1)%3],b=corner[(i+2)%3];
+        glm::vec3 side[]={a-halfHeight,b-halfHeight,b+halfHeight,a+halfHeight};
+        for(int k : quadIndices) vertices.push_back({side[k],lab::prismNormal(i,0)});
+    }
+    for(int i=0;i<3;++i) vertices.push_back({corner[i]+halfHeight,{0,1,0}});
+    for(int i=2;i>=0;--i) vertices.push_back({corner[i]-halfHeight,{0,-1,0}});
+    prism_.count=static_cast<int>(vertices.size())-prism_.first;
+    guide_.first=static_cast<int>(vertices.size());
+    const auto& corners=lab::guideCorners;
+    for(int i=0;i<3;++i){
+        auto a=corners[i],b=corners[(i+1)%3],e=b-a;
+        glm::vec3 normal=glm::normalize(glm::vec3(-e.z,0,e.x));
+        glm::vec3 side[]={a-halfHeight,b-halfHeight,b+halfHeight,a+halfHeight};
+        for(int k : quadIndices) vertices.push_back({side[k],normal});
+    }
+    for(int i=0;i<3;++i) vertices.push_back({corners[i]+halfHeight,{0,1,0}});
+    for(int i=2;i>=0;--i) vertices.push_back({corners[i]-halfHeight,{0,-1,0}});
+    guide_.count=static_cast<int>(vertices.size())-guide_.first;
     glGenVertexArrays(1, &vertexArray_);
     glGenBuffers(1, &vertexBuffer_);
     glBindVertexArray(vertexArray_);
@@ -730,6 +1024,47 @@ void Renderer::initialize(const std::filesystem::path& materials)
     glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex),
                           reinterpret_cast<void*>(offsetof(Vertex, normal)));
     glBindVertexArray(0);
+
+    glGenVertexArrays(1,&componentVao_);
+    glBindVertexArray(componentVao_);
+    glBindBuffer(GL_ARRAY_BUFFER,vertexBuffer_);
+    for(unsigned i=0;i<2;++i){
+        glEnableVertexAttribArray(i);
+        glVertexAttribPointer(i,3,GL_FLOAT,GL_FALSE,sizeof(Vertex),reinterpret_cast<void*>(i*sizeof(glm::vec3)));
+    }
+    glGenBuffers(1,&componentBuffer_);
+    glBindBuffer(GL_ARRAY_BUFFER,componentBuffer_);
+    for(unsigned i=0;i<3;++i){
+        glEnableVertexAttribArray(i+2);
+        glVertexAttribPointer(i+2,4,GL_FLOAT,GL_FALSE,sizeof(Component),reinterpret_cast<void*>(i*sizeof(glm::vec4)));
+        glVertexAttribDivisor(i+2,1);
+    }
+
+    glEnableVertexAttribArray(5);
+    glVertexAttribPointer(5,1,GL_FLOAT,GL_FALSE,sizeof(Component),reinterpret_cast<void*>(offsetof(Component,material)));
+    glVertexAttribDivisor(5,1);
+
+    // Reuse the unit cube for all rays. The per-instance data is shared
+    // across the main camera, mirrors, windows and floor reflections.
+    glBindBuffer(GL_ARRAY_BUFFER,vertexBuffer_);
+    glGenVertexArrays(1,&beamVao_);
+    glBindVertexArray(beamVao_);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,sizeof(Vertex),nullptr);
+    glGenBuffers(1,&beamBuffer_);
+    glBindBuffer(GL_ARRAY_BUFFER,beamBuffer_);
+    auto attribute=[](GLuint location,int width,std::size_t offset){
+        glEnableVertexAttribArray(location);
+        glVertexAttribPointer(location,width,GL_FLOAT,GL_FALSE,sizeof(BeamInstance),
+                              reinterpret_cast<void*>(offset));
+        glVertexAttribDivisor(location,1);
+    };
+    attribute(1,3,offsetof(BeamInstance,start));
+    attribute(2,3,offsetof(BeamInstance,end));
+    attribute(3,3,offsetof(BeamInstance,color));
+    attribute(4,1,offsetof(BeamInstance,spread));
+    glBindVertexArray(0);
+    glBindBuffer(GL_ARRAY_BUFFER,0);
 
     glGenTextures(1, &shadowMap_);
     glBindTexture(GL_TEXTURE_2D_ARRAY, shadowMap_);
@@ -756,7 +1091,7 @@ void Renderer::initialize(const std::filesystem::path& materials)
         throw std::runtime_error("Could not create the shadow map framebuffer: " + std::to_string(status));
     }
     glGenFramebuffers(1, &reflectionFramebuffer_);
-    glGenRenderbuffers(1, &reflectionDepth_);
+    glGenTextures(1, &reflectionDepth_);
     glGenTextures(static_cast<GLsizei>(reflectionTextures_.size()), reflectionTextures_.data());
 }
 
@@ -766,6 +1101,11 @@ void Renderer::resizeHDR(int width, int height)
     glBindTexture(GL_TEXTURE_2D,hdr_);
     glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA16F,width,height,0,GL_RGBA,GL_FLOAT,nullptr);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+    glBindTexture(GL_TEXTURE_2D,refraction_);
+    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA16F,width,height,0,GL_RGBA,GL_FLOAT,nullptr);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
     glBindTexture(GL_TEXTURE_2D,display_);
@@ -806,10 +1146,12 @@ void Renderer::resizeReflectionTargets(int width, int height)
     glBindTexture(GL_TEXTURE_2D, 0);
     glActiveTexture(GL_TEXTURE0);
     glBindFramebuffer(GL_FRAMEBUFFER, reflectionFramebuffer_);
-    glBindRenderbuffer(GL_RENDERBUFFER, reflectionDepth_);
-    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, width, height);
-    glBindRenderbuffer(GL_RENDERBUFFER, 0);
-    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, reflectionDepth_);
+    glBindTexture(GL_TEXTURE_2D,reflectionDepth_);
+    glTexImage2D(GL_TEXTURE_2D,0,GL_DEPTH_COMPONENT24,width,height,0,GL_DEPTH_COMPONENT,GL_UNSIGNED_INT,nullptr);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+    glBindTexture(GL_TEXTURE_2D,0);
+    glFramebufferTexture2D(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_TEXTURE_2D,reflectionDepth_,0);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, reflectionTextures_[0], 0);
     const GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -818,6 +1160,33 @@ void Renderer::resizeReflectionTargets(int width, int height)
     }
     reflectionWidth_ = width;
     reflectionHeight_ = height;
+}
+
+void Renderer::drawStructure(const Scene& scene,const glm::mat4& vp,GLuint program) const
+{
+    const Frustum bounds(vp);
+    std::vector<Component> visible;
+    visible.reserve(scene.structure.size());
+    for(const auto& item:scene.structure){
+        const glm::vec3 center(item.centerMetal), half=glm::vec3(item.sizeRoughness)*.5f;
+        bool outside=false;
+        for(auto p:bounds.planes){
+            if(glm::dot(p,glm::vec4(center,1))+glm::dot(glm::abs(glm::vec3(p)),half)<0){
+                outside=true;
+                break;
+            }
+        }
+        if(!outside) visible.push_back(item);
+    }
+    if(visible.empty()) return;
+    glBindVertexArray(componentVao_);
+    glBindBuffer(GL_ARRAY_BUFFER,componentBuffer_);
+    glBufferData(GL_ARRAY_BUFFER,visible.size()*sizeof(Component),visible.data(),GL_STREAM_DRAW);
+    GLint toggle=glGetUniformLocation(program,"structure");
+    glUniform1i(toggle,1);
+    glDrawArraysInstanced(GL_TRIANGLES,0,cubeVertexCount,GLsizei(visible.size()));
+    glUniform1i(toggle,0);
+    glBindVertexArray(vertexArray_);
 }
 
 void Renderer::drawShadowMap(const Scene& scene, const glm::mat4& lightViewProjection,
@@ -832,14 +1201,16 @@ void Renderer::drawShadowMap(const Scene& scene, const glm::mat4& lightViewProje
     glUseProgram(shadowProgram_);
     glBindVertexArray(vertexArray_);
     glUniformMatrix4fv(shadowUniforms_.lightViewProjection, 1, GL_FALSE, glm::value_ptr(lightViewProjection));
-    for (const Box& box : scene.boxes) {
-        if (box.opacity < 1.0f) {
+    drawStructure(scene,lightViewProjection,shadowProgram_);
+    const Frustum bounds(lightViewProjection);
+    for (auto list : {&scene.boxes,&scene.details}) for (const Box& box : *list) {
+        if (box.opacity < 1.0f || box.mesh==Mesh::Hidden || !bounds.visible(box)) {
             continue;
         }
         const auto model = glm::scale(boxPose(box), box.size);
         glUniformMatrix4fv(shadowUniforms_.model, 1, GL_FALSE, glm::value_ptr(model));
-        glDrawArrays(GL_TRIANGLES, box.bevel ? cubeVertexCount : 0,
-                     box.bevel ? bevelVertexCount_ : cubeVertexCount);
+        const auto range=meshRange(box);
+        glDrawArrays(GL_TRIANGLES,range.first,range.count);
     }
     drawPlayerParts(scene, [&](const glm::mat4& pose, const PlayerPart& part) {
         const auto model = glm::scale(pose, part.size);
@@ -853,22 +1224,41 @@ void Renderer::draw(const Scene& scene, const glm::mat4& viewProjection,
                     glm::vec3 eye, int width, int height, float time)
 {
     Lighting lighting;
+    std::vector<BeamInstance> instances;
+    instances.reserve(scene.beams.size());
+    for(const auto& beam:scene.beams){
+        if(glm::distance(beam.start,beam.end)<.0001f) continue;
+        instances.push_back({beam.start,beam.end,beam.color,beam.selected?-2.f:beam.inGlass?-1.f:beam.divergence});
+    }
+    lighting.beamCount=static_cast<int>(instances.size());
+    glBindBuffer(GL_ARRAY_BUFFER,beamBuffer_);
+    glBufferData(GL_ARRAY_BUFFER,instances.size()*sizeof(BeamInstance),instances.data(),GL_STREAM_DRAW);
+    glBindBuffer(GL_ARRAY_BUFFER,0);
     lighting.time=time;
     const float progress=scene.powerTime/lab::sunsetDuration;
     lighting.night=glm::smoothstep(0.f,1.f,progress);
     lighting.sun=glm::normalize(glm::vec3(-1,.172f-.33f*progress,-.47f));
     lighting.leftX=eye.z > -8.4f ? -7.91f : (eye.z > lab::filterEntranceZ ? 1.23f : -4.73f);
+    lighting.planeCount=eye.z < -37.f ? 1 : (lighting.leftX>-6.f ? 3 : 2);
     const glm::vec3 center(0,1,-6);
     lighting.matrices[3]=glm::ortho(-17.f,17.f,-8.f,8.f,1.f,60.f)
         *glm::lookAt(center+lighting.sun*30.f,center,glm::vec3(0,1,0));
     drawShadowMap(scene,lighting.matrices[3],3);
-    lighting.spotCount = std::min(static_cast<int>(scene.spotLights.size()), maxSpots-1);
+    // Reserve the last shadow layer for the sun. Rooms are arranged along Z.
+    std::vector<const SpotLight*> spots;
+    for(const auto& light:scene.spotLights) spots.push_back(&light);
+    std::stable_sort(spots.begin(),spots.end(),[eye](auto a,auto b){
+        return std::abs(a->target.z-eye.z)<std::abs(b->target.z-eye.z);
+    });
+    lighting.spotCount=std::min(int(spots.size()),maxSpots-1);
     for (int i = 0; i < lighting.spotCount; ++i) {
-        const SpotLight& spot = scene.spotLights[i];
+        const SpotLight& spot = *spots[i];
         const auto projection = glm::perspective(spot.outerAngle * 2.0f, 1.0f, 0.16f, spot.source.range);
         const auto view = glm::lookAt(spot.source.position, spot.target, glm::vec3(0, 1, 0));
         lighting.matrices[i] = projection * view;
-        lighting.spotPositions[i] = {spot.source.position, spot.source.strength};
+        float fade=spots.size()>maxSpots-1 ?
+            glm::smoothstep(0.f,2.f,std::abs(spots[maxSpots-1]->target.z-eye.z)-std::abs(spot.target.z-eye.z)):1.f;
+        lighting.spotPositions[i]={spot.source.position,spot.source.strength*fade};
         lighting.spotDirections[i] = {glm::normalize(spot.target - spot.source.position), glm::cos(spot.outerAngle)};
         lighting.spotColors[i] = {spot.source.color, glm::cos(spot.innerAngle)};
         lighting.spotRange[i] = spot.source.range;
@@ -888,6 +1278,7 @@ void Renderer::draw(const Scene& scene, const glm::mat4& viewProjection,
     glViewport(0,0,512,256);
     glBindVertexArray(vertexArray_);
     glUseProgram(sky_);
+    glUniform1f(glGetUniformLocation(sky_,"grid"),grid);
     glUniform1i(glGetUniformLocation(sky_,"probe"),1);
     glUniform1f(glGetUniformLocation(sky_,"night"),lighting.night);
     glUniform1f(glGetUniformLocation(sky_,"time"),time);
@@ -905,6 +1296,7 @@ void Renderer::draw(const Scene& scene, const glm::mat4& viewProjection,
         if (box.surface != Surface::Mirror || mirrorCount == faces.size()) {
             continue;
         }
+        if((eye.z < -52.f)!=(box.center.z < -52.f)) continue;
         const glm::vec4 plane = mirrorPlane(box);
         if (!mirrorVisible(box, plane, viewProjection, eye)) {
             continue;
@@ -929,7 +1321,7 @@ void Renderer::draw(const Scene& scene, const glm::mat4& viewProjection,
         const glm::vec4 filterPlane=eye.x>3.12f ? glm::vec4(1,0,0,-3.145f) : glm::vec4(-1,0,0,3.095f);
         const glm::vec4 planes[]={{0,1,0,0},{1,0,0,-lighting.leftX},
             lighting.leftX>1.f ? glm::vec4(-1,0,0,5.17f) : filterPlane};
-        for(int i=0;i<(lighting.leftX>-6.f ? 3 : 2);++i){
+        for(int i=0;i<lighting.planeCount;++i){
             const GLuint target=reflectionTextures_[mirrorTargetCount+i];
             glBindFramebuffer(GL_FRAMEBUFFER,reflectionFramebuffer_);
             glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,target,0);
@@ -975,6 +1367,26 @@ void Renderer::draw(const Scene& scene, const glm::mat4& viewProjection,
     glBindTexture(GL_TEXTURE_2D,0);
 }
 
+void Renderer::caption(int w,int h,int index,float opacity,bool cinema,float cut){
+    glDisable(GL_DEPTH_TEST);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE,GL_ONE_MINUS_SRC_ALPHA);
+    glUseProgram(textProgram_);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D,records_);
+    glUniform2f(glGetUniformLocation(textProgram_,"size"),float(w),float(h));
+    glUniform1f(glGetUniformLocation(textProgram_,"row"),float(index));
+    glUniform1f(glGetUniformLocation(textProgram_,"opacity"),opacity);
+    glUniform1f(glGetUniformLocation(textProgram_,"cinema"),cinema?1.f:0.f);
+    glUniform1f(glGetUniformLocation(textProgram_,"cut"),cut);
+    glBindVertexArray(vertexArray_);
+    glDrawArrays(GL_TRIANGLES,0,3);
+    glBindVertexArray(0);
+    glBindTexture(GL_TEXTURE_2D,0);
+    glDisable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
+}
+
 void Renderer::drawView(const Scene& scene, const Lighting& lighting, const glm::mat4& viewProjection,
                          glm::vec3 eye, int width, int height, const MirrorFaces& mirrorFaces,
                          std::optional<glm::vec4> clipPlane) const
@@ -991,22 +1403,49 @@ void Renderer::drawView(const Scene& scene, const Lighting& lighting, const glm:
     glEnable(GL_CULL_FACE);
     const auto bindPath = [&](GLuint program) {
         glUseProgram(program);
-        std::array<glm::vec3,16> start{}, end{}, flux{};
-        int count=0;
-        for(std::size_t i=scene.spectrumStart;i<scene.beams.size() && count<16;++i){
-            start[count]=scene.beams[i].start;
-            end[count]=scene.beams[i].end;
-            flux[count++]=scene.beams[i].color;
+        // Full-resolution rays drive volume rendering. Integrate indirect
+        // surface lighting and dust on a coarser grid spanning the whole fan.
+        std::array<glm::vec3,64> start{}, end{}, flux{};
+        int count=0,corePath=0;
+        for(size_t index=0;index<scene.beams.size();++index){
+            const auto& beam=scene.beams[index];
+            if(index<scene.coreStart && count>=39) continue;
+            if(index>=scene.coreStart && beam.nm && !beam.selected && (beam.nm-386)%28!=0) continue;
+            if(beam.selected){
+                if(beam.inGlass || (beam.nm-380)%6!=4) continue;
+            }else if(beam.nm && (beam.inGlass || (beam.nm-386)%14!=0)) continue;
+            if(count>=int(start.size())) break;
+            if(index<scene.coreStart) ++corePath;
+            start[count]=beam.start;
+            end[count]=beam.end;
+            flux[count++]=beam.color*(beam.selected?.34f:beam.nm?.18f:1.f);
         }
+        glUniform1i(glGetUniformLocation(program,"corePath"),corePath);
         glUniform1i(glGetUniformLocation(program,"pathCount"),count);
+        glUniform1i(glGetUniformLocation(program,"splitPath"),int(scene.spectrumStart));
+        glUniform1i(glGetUniformLocation(program,"prismPath"),int(scene.prismStart));
         glUniform3fv(glGetUniformLocation(program,"pathA[0]"),count,glm::value_ptr(start[0]));
         glUniform3fv(glGetUniformLocation(program,"pathB[0]"),count,glm::value_ptr(end[0]));
         glUniform3fv(glGetUniformLocation(program,"flux[0]"),count,glm::value_ptr(flux[0]));
     };
     bindPath(boxProgram_);
+    std::array<glm::vec2,2> feet{{{100,100},{100,100}}};
+    if(scene.player){
+        const auto& player=*scene.player;
+        size_t index=0;
+        visitSuit(player,[&](const PlayerPart& part){
+            if(!part.lowerBody || part.center.y>.12f || index>=feet.size()) return;
+            auto p=player.feet()+glm::vec3(glm::rotate(glm::mat4(1),player.yaw,glm::vec3(0,1,0))
+                                          *glm::vec4(part.center,0));
+            feet[index++]={p.x,p.z};
+        });
+    }
+    glUniform2fv(glGetUniformLocation(boxProgram_,"boots[0]"),2,glm::value_ptr(feet[0]));
     glUniform1i(glGetUniformLocation(boxProgram_,"texturesOn"),effects[0]);
     glUniform1i(glGetUniformLocation(boxProgram_,"softShadows"),effects[2]);
     glUniform1i(glGetUniformLocation(boxProgram_,"probeOn"),effects[3]);
+    glActiveTexture(GL_TEXTURE13);
+    glBindTexture(GL_TEXTURE_2D_ARRAY,micro_);
     const char* mapNames[]={"baseMap","normalMap","armMap"};
     for(int i=0;i<3;++i){
         glActiveTexture(GL_TEXTURE5+i);
@@ -1028,6 +1467,7 @@ void Renderer::drawView(const Scene& scene, const Lighting& lighting, const glm:
     glUniform4fv(boxUniforms_.clipPlane, 1, glm::value_ptr(clip));
     glUniform2f(boxUniforms_.viewportSize, static_cast<float>(width), static_cast<float>(height));
     glUniform1i(boxUniforms_.mirrorTexture, 1);
+    glUniform1i(glGetUniformLocation(boxProgram_,"behindGlass"),11);
     const bool planar=!clipPlane;
     glUniform3fv(glGetUniformLocation(boxProgram_,"uSun"),1,glm::value_ptr(lighting.sun));
     glUniform1f(glGetUniformLocation(boxProgram_,"uNight"),lighting.night);
@@ -1035,11 +1475,12 @@ void Renderer::drawView(const Scene& scene, const Lighting& lighting, const glm:
     glUniform1i(glGetUniformLocation(boxProgram_,"uRight"),4);
     glUniform1i(glGetUniformLocation(boxProgram_,"uPlanar"),planar);
     if(planar){
-        std::array<glm::vec4,12> bases{};
+        std::array<glm::vec4,24> bases{};
         int count=0;
         for(const Box& box : scene.boxes){
             if((box.center.z > -8 || box.center.z < lab::filterEntranceZ) && box.center.y > 0 && box.center.y-box.size.y*.5f < .002f
-                && box.size.x < 2 && box.size.z < 2 && box.size.x > .5f && box.yaw == 0
+                && std::abs(box.center.z-eye.z)<14.f && box.size.x<3.5f && box.size.z<3.5f
+                && box.size.x>.39f && box.size.z>.35f && box.yaw==0
                 && count < static_cast<int>(bases.size())){
                 bases[count++]={box.center.x,box.center.z,box.size.x*.5f,box.size.z*.5f};
             }
@@ -1049,7 +1490,7 @@ void Renderer::drawView(const Scene& scene, const Lighting& lighting, const glm:
     }
     glUniform1i(glGetUniformLocation(boxProgram_,"uFloor"),2);
     glUniform1i(glGetUniformLocation(boxProgram_,"uWindow"),3);
-    for(int i=0;i<(lighting.leftX>-6.f ? 3 : 2);++i){
+    for(int i=0;i<lighting.planeCount;++i){
         glActiveTexture(GL_TEXTURE2+i);
         glBindTexture(GL_TEXTURE_2D,planar?reflectionTextures_[mirrorTargetCount+i]:0);
     }
@@ -1076,8 +1517,9 @@ void Renderer::drawView(const Scene& scene, const Lighting& lighting, const glm:
         glUniformMatrix4fv(boxUniforms_.model, 1, GL_FALSE, glm::value_ptr(model));
         glUniformMatrix3fv(boxUniforms_.normalMatrix, 1, GL_FALSE, glm::value_ptr(normalMatrix));
         glUniform3fv(boxUniforms_.color, 1, glm::value_ptr(box.color));
-        glUniform1f(boxUniforms_.emission, box.emission);
-        glUniform1i(boxUniforms_.tiled, box.tiled);
+        const float pulse=box.pulse ? 1.f+.24f*glm::sin(lighting.time*4.f) : 1.f;
+        glUniform1f(boxUniforms_.emission, box.emission*pulse);
+        glUniform1i(boxUniforms_.material,int(box.material));
         glUniform1f(boxUniforms_.opacity, box.opacity);
         glUniform1f(boxUniforms_.roughness, box.roughness);
         glUniform1f(boxUniforms_.metalness, box.metalness);
@@ -1095,11 +1537,13 @@ void Renderer::drawView(const Scene& scene, const Lighting& lighting, const glm:
         glDrawArrays(GL_TRIANGLES, first, count);
     };
     auto drawBox = [&](const Box& box) {
-        drawMesh(box, boxPose(box), box.bevel ? cubeVertexCount : 0,
-                 box.bevel ? bevelVertexCount_ : cubeVertexCount);
+        const auto range=meshRange(box);
+        drawMesh(box,boxPose(box),range.first,range.count);
     };
     std::vector<const Box*> glass;
-    for (const Box& box : scene.boxes) {
+    const Frustum bounds(viewProjection);
+    for (auto list : {&scene.boxes,&scene.details}) for (const Box& box : *list) {
+        if(box.mesh==Mesh::Hidden || !bounds.visible(box)) continue;
         if (box.opacity < 1.0f) {
             glass.push_back(&box);
         } else {
@@ -1110,11 +1554,15 @@ void Renderer::drawView(const Scene& scene, const Lighting& lighting, const glm:
     drawPlayerParts(scene, [&](const glm::mat4& pose, const PlayerPart& part) {
         if (!firstPerson || part.lowerBody) {
             Box suit{{}, part.size, part.color};
-            suit.roughness = 0.74f;
+            suit.roughness = part.roughness;
+            suit.emission = part.emission;
             drawMesh(suit, pose, cubeVertexCount + bevelVertexCount_, sphereVertexCount_);
         }
     });
 
+    glUniform1f(boxUniforms_.opacity,1.f);
+    glUniform3f(boxUniforms_.mirrorNormal,0,0,0);
+    drawStructure(scene,viewProjection,boxProgram_);
     // Draw the sky only where opaque geometry left the far depth untouched.
     glDisable(GL_CLIP_DISTANCE0);
     glDisable(GL_CULL_FACE);
@@ -1123,42 +1571,48 @@ void Renderer::drawView(const Scene& scene, const Lighting& lighting, const glm:
     glUniform1f(glGetUniformLocation(sky_,"night"),lighting.night);
     glUniform3fv(glGetUniformLocation(sky_,"eye"),1,glm::value_ptr(eye));
     glUniform3fv(glGetUniformLocation(sky_,"sun"),1,glm::value_ptr(lighting.sun));
+    glUniform1f(glGetUniformLocation(sky_,"grid"),grid);
     glUniform1f(glGetUniformLocation(sky_,"time"),lighting.time);
     glUniformMatrix4fv(glGetUniformLocation(sky_,"inverseVP"),1,GL_FALSE,glm::value_ptr(glm::inverse(viewProjection)));
     glDrawArrays(GL_TRIANGLES,0,3);
     glDepthFunc(GL_LESS);
-    if(clipPlane) glEnable(GL_CLIP_DISTANCE0);
 
-    // Test against the opaque geometry, but preserve its depth for subsequent beams.
-    glDisable(GL_CULL_FACE);
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+    // Sample the finished opaque depth without simultaneously attaching it
+    // for writing. Reflection views have their own full-resolution depth.
+    const GLuint viewDepth=planar?depth_:reflectionDepth_;
+    glDisable(GL_CLIP_DISTANCE0);
+    glDisable(GL_DEPTH_TEST);
     glDepthMask(GL_FALSE);
+    glFramebufferTexture2D(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_TEXTURE_2D,0,0);
+    glActiveTexture(GL_TEXTURE10);
+    glBindTexture(GL_TEXTURE_2D,viewDepth);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE,GL_ONE);
+    glEnable(GL_CULL_FACE);
+    glCullFace(GL_FRONT);
     glUseProgram(beamProgram_);
-    glUniformMatrix4fv(beamUniforms_.viewProjection, 1, GL_FALSE, glm::value_ptr(viewProjection));
-    glUniform4fv(beamUniforms_.clipPlane, 1, glm::value_ptr(clip));
-    for (const BeamSegment& beam : scene.beams) {
-        const glm::vec3 direction = beam.end - beam.start;
-        if (glm::dot(direction, direction) < 0.000001f) {
-            continue;
-        }
-        glm::vec3 side = glm::cross(direction, eye - beam.start);
-        if (glm::dot(side, side) < 0.000001f) {
-            side = glm::cross(direction, glm::vec3(0, 1, 0));
-            if (glm::dot(side, side) < 0.000001f) {
-                side = glm::cross(direction, glm::vec3(1, 0, 0));
-            }
-        }
-        side = glm::normalize(side) * 0.105f;
-        glUniform3fv(beamUniforms_.start, 1, glm::value_ptr(beam.start));
-        glUniform3fv(beamUniforms_.end, 1, glm::value_ptr(beam.end));
-        glUniform3fv(beamUniforms_.side, 1, glm::value_ptr(side));
-        glUniform3fv(beamUniforms_.color, 1, glm::value_ptr(beam.color));
-        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-    }
-
-    if(planar){
+    const auto& u=beamUniforms_;
+    glUniform1i(u.depth,10);
+    glUniform1f(u.time,lighting.time);
+    glUniformMatrix4fv(u.vp,1,GL_FALSE,glm::value_ptr(viewProjection));
+    glUniformMatrix4fv(u.inverseVP,1,GL_FALSE,glm::value_ptr(glm::inverse(viewProjection)));
+    glUniform3fv(u.eye,1,glm::value_ptr(eye));
+    glUniform4fv(u.plane,1,glm::value_ptr(clip));
+    glBindVertexArray(beamVao_);
+    glDrawArraysInstanced(GL_TRIANGLES,0,cubeVertexCount,lighting.beamCount);
+    glBindVertexArray(vertexArray_);
+    glCullFace(GL_BACK);
+    glDisable(GL_CULL_FACE);
+    glBindTexture(GL_TEXTURE_2D,0);
+    glActiveTexture(GL_TEXTURE0);
+    glFramebufferTexture2D(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_TEXTURE_2D,viewDepth,0);
+    glEnable(GL_DEPTH_TEST);
+    if(clipPlane) glEnable(GL_CLIP_DISTANCE0);
+    glBlendFunc(GL_SRC_ALPHA,GL_ONE);
+    // Include motes in instrument mirrors; skip distant reflected views.
+    if(planar || (clipPlane && glm::abs(clip.y)<.1f && glm::abs(clip.z)>.01f)){
         bindPath(dust_);
+        glUniform4fv(glGetUniformLocation(dust_,"clipPlane"),1,glm::value_ptr(clip));
         glUniform1f(glGetUniformLocation(dust_,"night"),lighting.night);
         glUniform1f(glGetUniformLocation(dust_,"pulse"),scene.powerTime);
         glUniformMatrix4fv(glGetUniformLocation(dust_,"vp"),1,GL_FALSE,glm::value_ptr(viewProjection));
@@ -1167,10 +1621,11 @@ void Renderer::drawView(const Scene& scene, const Lighting& lighting, const glm:
         glUniform1f(glGetUniformLocation(dust_,"height"),float(height));
         glEnable(GL_PROGRAM_POINT_SIZE);
         glDrawArrays(GL_POINTS,0,scene.powerTime>0 && scene.powerTime<1 ? 4130 : 3950);
+        glDrawArrays(GL_POINTS,4130,scene.coreStart<scene.beams.size()?72000:scene.prismStart<scene.beams.size()?54000:36000);
         glDisable(GL_PROGRAM_POINT_SIZE);
     }
     // Blend the panes with the scene and beams already behind them.
-    std::sort(glass.begin(), glass.end(), [eye](const Box* lhs, const Box* rhs) {
+    std::stable_sort(glass.begin(), glass.end(), [eye](const Box* lhs, const Box* rhs) {
         const glm::vec3 a = lhs->center - eye;
         const glm::vec3 b = rhs->center - eye;
         return glm::dot(a, a) > glm::dot(b, b);
@@ -1178,9 +1633,19 @@ void Renderer::drawView(const Scene& scene, const Lighting& lighting, const glm:
     glEnable(GL_CULL_FACE);
     glUseProgram(boxProgram_);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    for (const Box* pane : glass) {
+    const auto prism=[](const Box* b){return b->mesh==Mesh::Prism || b->mesh==Mesh::Guide;};
+    if(planar && std::any_of(glass.begin(),glass.end(),prism)){
+        glActiveTexture(GL_TEXTURE11);
+        glBindTexture(GL_TEXTURE_2D,refraction_);
+        glCopyTexSubImage2D(GL_TEXTURE_2D,0,0,0,0,0,width,height);
+        glActiveTexture(GL_TEXTURE0);
+    }
+    const GLint glassFlag=glGetUniformLocation(boxProgram_,"opticalGlass");
+    for(const Box* pane:glass){
+        glUniform1i(glassFlag,prism(pane));
         drawBox(*pane);
     }
+    glUniform1i(glassFlag,0);
     glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D, 0);
