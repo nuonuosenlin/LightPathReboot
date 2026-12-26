@@ -35,11 +35,12 @@ struct Capture {
     bool deskDetail=false, lockDetail=false;
     bool streetView = false, harbor=false, gate=false, overhead=false, hatch=false;
     float elapsed = -1.f;
-    float ending=-1;
+    float ending=-1, sceneTime=0;
     bool sequence=false, record=false, help=false;
     bool panel = false;
-    bool benchmark = false;
-    bool hd = false;
+    bool benchmark = false, hint=false, experiment=false;
+    bool hd = false, menu=false, assist=false;
+    int quality=2, frames=90;
     bool solved = false;
     bool blocker = false;
     bool playerBlocks = false;
@@ -166,6 +167,10 @@ void run(GLFWwindow* window, const Capture& capture, const std::filesystem::path
     Hud hud(root/"assets");
     Camera camera;
     Laboratory game;
+    Profile prefs;
+    prefs.assist=capture.assist;
+    prefs.quality=capture.quality;
+    renderer.effects=prefs.effects();
     glEnable(GL_MULTISAMPLE);
 
     if(capture.startCore){
@@ -329,13 +334,28 @@ void run(GLFWwindow* window, const Capture& capture, const std::filesystem::path
             }
             return;
         }
-        drawFrame(renderer, scene, eye, camera, width, height);
+        if(capture.experiment){
+            game.startExperiment();
+            if(capture.view!=Area::Observation)
+                while(game.area()!=capture.view) game.nextBench();
+            scene=game.scene();
+            optics=game.optics();
+            renderer.grid=1;
+        }
+        drawFrame(renderer, scene, eye, camera, width, height, capture.sceneTime);
         if(capture.record) renderer.caption(width,height,int(capture.view),1,false,0);
         if(capture.panel || capture.dial!=Control::None){
             Interface ui{scene,optics,capture.view};
             ui.tuning=capture.dial==Control::BlueFilter || (capture.panel && capture.view==Area::Filter && capture.dial==Control::None);
-            ui.rack=capture.view==Area::Core?setup.blueFilters:setup.filters;
+            ui.rack=capture.experiment?game.rack():capture.view==Area::Core?setup.blueFilters:setup.filters;
             ui.active=ui.tuning?Control::None:capture.dial;
+            if(ui.active!=Control::None) ui.target=optics[ui.active];
+            ui.advanceHint=capture.hint;
+            ui.settings=&prefs;
+            if(capture.menu) ui.menu=5;
+            ui.experiment=capture.experiment;
+            if(!capture.experiment && capture.view==Area::Reflection && capture.elapsed>=0 && capture.elapsed<2.6f && scene.receiverActive)
+                ui.unlockTime=capture.elapsed;
             ui.open=capture.view==Area::Reflection?setup.reflectionDoor.unlocked:
                     capture.view==Area::Filter?setup.filterDoor.unlocked:capture.view==Area::Prism?setup.prismDoor.unlocked:false;
             ui.eye=eye;
@@ -346,12 +366,12 @@ void run(GLFWwindow* window, const Capture& capture, const std::filesystem::path
             hud.draw(width,height,ui);
         }
         if(capture.benchmark){
-            for(int i=0;i<10;++i) drawFrame(renderer,scene,eye,camera,width,height,i*.016f);
+            for(int i=0;i<10;++i) drawFrame(renderer,scene,eye,camera,width,height,capture.sceneTime+i*.016f);
             glFinish();
             const double start=glfwGetTime();
-            for(int i=0;i<90;++i) drawFrame(renderer,scene,eye,camera,width,height,i*.016f);
+            for(int i=0;i<capture.frames;++i) drawFrame(renderer,scene,eye,camera,width,height,capture.sceneTime+i*.016f);
             glFinish();
-            std::cout << "90 frames, mean " << (glfwGetTime()-start)*1000/90 << " ms" << std::endl;
+            std::cout << capture.frames << " frames, mean " << (glfwGetTime()-start)*1000/capture.frames << " ms" << std::endl;
         }
         captureFrame(capture.path, width, height);
         if (GLenum error = glGetError(); error != GL_NO_ERROR) {
@@ -362,11 +382,43 @@ void run(GLFWwindow* window, const Capture& capture, const std::filesystem::path
         return;
     }
 
+    // Captures and benchmarks return above, without touching player data.
+    const auto savePath=Profile::location();
+    std::error_code ec;
+    bool saveError=!prefs.load(savePath) && std::filesystem::exists(savePath,ec);
+    auto persist=[&](){ saveError=!prefs.save(savePath); };
+    renderer.effects=prefs.effects();
+    if(capture.hd) prefs.resolution=2;
+    glfwSetWindowSize(window,prefs.width(),prefs.height());
+    bool campaign=!capture.startCore && !capture.startPrism;
+    int entry=capture.startCore?4:capture.startPrism?3:prefs.unlocked;
+    auto launch=[&](int stage){
+        entry=stage;
+        if(stage==4){ game.startCore(); camera={-70,6}; }
+        else if(stage==3){ game.startPrism(); camera={-115,-6}; }
+        else if(stage==2){ game.startFilter(); camera={-85,-6}; }
+        else { game.reset(); camera=Camera{}; }
+    };
+    if(campaign && entry>1) launch(entry);
+    if(campaign && prefs.finished) game.restoreEnding();
+    int menu=-1;
+    bool pauseKey=false,upKey=false,downKey=false,acceptKey=false;
+    Laboratory other;
+    Camera otherCamera;
+    other.startExperiment();
+    auto changeMode=[&](){
+        std::swap(game,other);
+        std::swap(camera,otherCamera);
+    };
+    if(capture.experiment) changeMode();
+    bool modeDown=false,bankDown=false;
     sound::Player audio;
     Story story;
-    bool muteDown=false,replayDown=false,skipDown=false,muted=false;
+    story.played=campaign && prefs.finished;
+    bool muteDown=false,replayDown=false,skipDown=false;
+    bool& muted=prefs.muted;
     bool lessDown=false,moreDown=false;
-    int volume=8;
+    int& volume=prefs.volume;
     double scroll=0;
     glfwSetWindowUserPointer(window,&scroll);
     glfwSetScrollCallback(window,[](GLFWwindow* w,double,double y){
@@ -375,7 +427,7 @@ void run(GLFWwindow* window, const Capture& capture, const std::filesystem::path
     bool resetDeviceDown=false;
     bool powerKeys[3]{};
     bool plateKeys[5]{};
-    bool guide=true,guideDown=false;
+    bool guide=true,guideDown=false, hintDown=false, leftDown=false, rightDown=false;
     bool tuning = false;
     bool looking = false;
     bool mouseWasDown = false;
@@ -404,14 +456,85 @@ void run(GLFWwindow* window, const Capture& capture, const std::filesystem::path
         };
         bool resetDevice=pressed(window,GLFW_KEY_X,resetDeviceDown);
         const bool focused=glfwGetWindowAttrib(window,GLFW_FOCUSED)==GLFW_TRUE;
+        const int oldVolume=volume;
+        const bool oldMute=muted;
         if(pressed(window,GLFW_KEY_M,muteDown)) muted=!muted;
         if(pressed(window,GLFW_KEY_MINUS,lessDown)) volume=std::max(0,volume-1);
         if(pressed(window,GLFW_KEY_EQUAL,moreDown)){ volume=std::min(10,volume+1); muted=false; }
+        if(oldVolume!=volume || oldMute!=muted) persist();
         bool replay=pressed(window,GLFW_KEY_F9,replayDown);
         bool skip=pressed(window,GLFW_KEY_SPACE,skipDown) || escape;
         bool wasPlaying=story.running();
         bool help=focused && !wasPlaying && glfwGetKey(window,GLFW_KEY_F1)==GLFW_PRESS;
+        const int nudge=int(pressed(window,GLFW_KEY_RIGHT,rightDown))-int(pressed(window,GLFW_KEY_LEFT,leftDown));
+        bool pause=pressed(window,GLFW_KEY_P,pauseKey);
+        int select=int(pressed(window,GLFW_KEY_DOWN,downKey))-int(pressed(window,GLFW_KEY_UP,upKey));
+        bool accept=pressed(window,GLFW_KEY_ENTER,acceptKey);
+        if(menu>=0 || (pause && focused && !wasPlaying && !help)){
+            if(menu<0) menu=0;
+            else if(focused){
+                menu=(menu+select+10)%10;
+                if(pause || escape || (accept && menu==0)) menu=-1;
+                else if(accept && menu>=1 && menu<=prefs.unlocked && !game.experimenting()){
+                    launch(menu);
+                    campaign=true;
+                    story={};
+                    tuning=false;
+                    captureMouse(true);
+                    audio.update(sound::listen(game,camera.forward()),0,-1,true);
+                    menu=-1;
+                }else if(menu>=5 && (nudge || accept)){
+                    int step=nudge?nudge:1;
+                    if(menu==5){
+                        prefs.quality=(prefs.quality+step+3)%3;
+                        renderer.effects=prefs.effects();
+                    }else if(menu==6){
+                        prefs.resolution=(prefs.resolution+step+3)%3;
+                        glfwSetWindowSize(window,prefs.width(),prefs.height());
+                    }else if(menu==7) prefs.sensitivity=std::clamp(prefs.sensitivity+step,1,8);
+                    else if(menu==8) prefs.assist=!prefs.assist;
+                    else { muted=false; volume=std::clamp(volume+step,0,10); }
+                    persist();
+                }
+            }
+            scroll=0;
+            glfwGetCursorPos(window,&lastX,&lastY);
+            if(menu>=0){
+                int w,h;
+                glfwGetFramebufferSize(window,&w,&h);
+                if(w>0 && h>0){
+                    drawFrame(renderer,game.scene(),game.eye(),camera,w,h,float(now));
+                    Interface ui{game.scene(),game.optics(),game.area()};
+                    ui.menu=menu; ui.settings=&prefs; ui.saveError=saveError;
+                    ui.experiment=game.experimenting();
+                    hud.draw(w,h,ui);
+                    glfwSwapBuffers(window);
+                }else glfwWaitEvents();
+            }
+            continue;
+        }
         if(pressed(window,GLFW_KEY_H,guideDown)) guide=!guide;
+        bool modeKey=pressed(window,GLFW_KEY_F8,modeDown);
+        bool bankKey=pressed(window,GLFW_KEY_F10,bankDown);
+        bool switched=false;
+        if(focused && !help && !wasPlaying){
+            if(modeKey || (game.experimenting() && replay)){
+                game.finishAdjustment();
+                tuning=false;
+                if(modeKey) changeMode();
+                else{
+                    game.nextBench();
+                    camera=game.area()==Area::Core?Camera{-70,6}:game.area()==Area::Prism?Camera{-115,-6}:
+                           game.area()==Area::Filter?Camera{-85,-6}:Camera{};
+                }
+                replay=false;
+                switched=true;
+                captureMouse(true);
+            }else if(game.experimenting() && bankKey) game.swapBank();
+        }
+        const bool hint=pressed(window,GLFW_KEY_G,hintDown);
+        const bool fine=glfwGetKey(window,GLFW_KEY_LEFT_SHIFT)==GLFW_PRESS ||
+                        glfwGetKey(window,GLFW_KEY_RIGHT_SHIFT)==GLFW_PRESS;
         int hover=-1;
         if(help){
             glfwGetCursorPos(window,&lastX,&lastY);
@@ -427,7 +550,7 @@ void run(GLFWwindow* window, const Capture& capture, const std::filesystem::path
                 glfwGetCursorPos(window,&x,&y);
                 glfwGetWindowSize(window,&w,&h);
                 float drag=mouseDown && !click ? float(x-lastX)/std::max(1,w)*2.f:0.f;
-                game.adjust(drag,float(scroll),mouseDown);
+                game.adjust(drag,float(scroll)+nudge,mouseDown,fine);
                 if(resetDevice) game.resetDevice();
             }
         }else if(tuning){
@@ -466,8 +589,8 @@ void run(GLFWwindow* window, const Capture& capture, const std::filesystem::path
             double x = 0, y = 0;
             glfwGetCursorPos(window, &x, &y);
             if(!wasPlaying && !overview && game.active()==Control::None){
-                camera.yaw += static_cast<float>(x - lastX) * 0.13f;
-                camera.pitch = std::clamp(camera.pitch - static_cast<float>(y - lastY) * 0.13f, -85.0f, 85.0f);
+                camera.yaw += static_cast<float>(x - lastX) * 0.13f*prefs.speed();
+                camera.pitch = std::clamp(camera.pitch - static_cast<float>(y - lastY) * 0.13f*prefs.speed(), -85.0f, 85.0f);
             }
             lastX = x;
             lastY = y;
@@ -478,20 +601,14 @@ void run(GLFWwindow* window, const Capture& capture, const std::filesystem::path
         bool reset=pressed(window, GLFW_KEY_R, resetWasDown) && !help;
         if (reset) {
             if(tuning) captureMouse(focused);
-            story={};
+            if(!game.experimenting()) story={};
             replay=false;
             tuning=false;
             overview=false;
-            if(capture.startCore){
-                camera={-70.f,6.f};
-                game.startCore();
-            }else if(capture.startPrism){
-                camera={-115.f,-6.f};
-                game.startPrism();
-            }else{
+            if(game.experimenting()){
+                game.startExperiment();
                 camera=Camera{};
-                game.reset();
-            }
+            }else launch(entry);
         }
 
         if (pressed(window, GLFW_KEY_F2, blockerWasDown) && !wasPlaying) {
@@ -500,20 +617,24 @@ void run(GLFWwindow* window, const Capture& capture, const std::filesystem::path
         for(std::size_t i=0;i<effectKeys.size();++i)
             if(pressed(window,GLFW_KEY_F3+int(i),effectKeys[i])) renderer.effects[i]=!renderer.effects[i];
         game.updateDoors(focused && !help?dt:0.f);
+        if(campaign && !game.experimenting()){
+            int stage=game.prismUnlocked()?4:game.filterUnlocked()?3:game.reflectionUnlocked()?2:1;
+            if(prefs.advance(stage,game.completed())) persist();
+        }
         if(tuning && game.area()==Area::Core && game.scene().charge>=1){
             tuning=false;
             captureMouse(true);
         }
-        story.update(focused && !help?dt:0.f,game.area(),game.eye(),game.scene().charge>=1,game.completed(),skip,replay && !help);
+        if(!game.experimenting()) story.update(focused && !help?dt:0.f,game.area(),game.eye(),game.scene().charge>=1,game.completed(),skip,replay && !help);
         if(story.running() && !wasPlaying){
             if(game.active()!=Control::None) game.finishAdjustment();
             if(tuning){ tuning=false; captureMouse(focused); }
         }
         audio.update(sound::listen(game,camera.forward()),focused && !muted?volume*.1f:0.f,
-                     focused?story.film:-1.f,reset);
-        renderer.grid=game.completed()?1.f:0.f;
+                     focused?story.film:-1.f,reset || switched);
+        renderer.grid=game.experimenting() || game.completed()?1.f:0.f;
         const Control control = game.aimedControl(camera.forward());
-        std::string title=story.running()?u8"光路重启    夜班尾声     空格跳过":u8"光路重启";
+        std::string title=game.experimenting()?u8"光路重启    自由实验":story.running()?u8"光路重启    夜班尾声     空格跳过":u8"光路重启";
         if (title != lastTitle) {
             glfwSetWindowTitle(window, title.c_str());
             lastTitle = title;
@@ -540,6 +661,8 @@ void run(GLFWwindow* window, const Capture& capture, const std::filesystem::path
             }
             drawFrame(renderer,game.scene(),view.eye,view.camera,width,height,float(now));
             Interface ui{game.scene(),game.optics(),game.area()};
+            ui.settings=&prefs;
+            ui.saveError=saveError;
             ui.open=game.area()==Area::Reflection?game.reflectionUnlocked():game.area()==Area::Filter?
                     game.filterUnlocked():game.area()==Area::Prism?game.prismUnlocked():game.completed();
             ui.focus=control;
@@ -547,6 +670,13 @@ void run(GLFWwindow* window, const Capture& capture, const std::filesystem::path
             ui.rack=game.rack();
             ui.tuning=tuning;
             ui.snapped=game.snapped();
+            ui.precision=fine;
+            ui.target=game.target();
+            ui.advanceHint=hint && focused && !reset;
+            ui.resetHints=reset || switched;
+            ui.experiment=game.experimenting();
+            ui.bankB=game.bankB();
+            if(game.unlockedRoom()==game.area()) ui.unlockTime=game.unlockTime();
             ui.looking=looking;
             ui.overview=overview;
             ui.help=help;
@@ -556,10 +686,11 @@ void run(GLFWwindow* window, const Capture& capture, const std::filesystem::path
             ui.volume=!audio.available()?-1:muted?0:volume;
             ui.eye=view.eye;
             ui.forward=view.camera.forward();
-            ui.record=story.remaining>0 && !tuning && active==Control::None && !overview && !help;
+            bool clean=focused && !help && !tuning && glfwGetKey(window,GLFW_KEY_V)==GLFW_PRESS;
+            ui.record=!clean && !ui.experiment && story.remaining>0 && !tuning && active==Control::None && !overview && !help;
             if(ui.record)
                 renderer.caption(width,height,story.line,glm::smoothstep(0.f,.44f,std::min(story.remaining,5-story.remaining)),false,0);
-            hud.draw(width,height,ui);
+            if(!clean) hud.draw(width,height,ui);
             glfwSwapBuffers(window);
         } else {
             glfwWaitEvents();
@@ -691,6 +822,26 @@ int main(int argc, char** argv)
             }
         } else if (argument == "--1080p") {
             capture.hd=true;
+        } else if (argument == "--scene-time" && i+1<argc) {
+            char* end=nullptr;
+            const char* value=argv[++i];
+            capture.sceneTime=std::strtof(value,&end);
+            if(end==value || *end || !(capture.sceneTime>=0 && capture.sceneTime<=86400)) return 1;
+        } else if(argument=="--menu"){
+            capture.menu=capture.panel=true;
+        } else if(argument=="--assist"){
+            capture.assist=capture.panel=true;
+        } else if(argument=="--quality" && i+1<argc){
+            std::string preset=argv[++i];
+            if(preset!="0" && preset!="1" && preset!="2") return 1;
+            capture.quality=preset[0]-'0';
+        } else if (argument == "--sandbox") {
+            capture.experiment=true;
+        } else if (argument == "--hint") {
+            capture.hint=capture.panel=true;
+        } else if (argument == "--soak") {
+            capture.frames=3600;
+            capture.benchmark=true;
         } else if (argument == "--benchmark") {
             capture.benchmark=true;
         } else if (argument == "--panel") {
@@ -705,8 +856,8 @@ int main(int argc, char** argv)
                 return 1;
             }
         } else {
-            std::cerr << "Usage: LightPathReboot [--start-prism|--start-core] [--capture preview.ppm [--solved] [--night|--power-up|--half-open] [--blocked]"
-                         " [--view reflection|door|worktop|lock|service|ceiling|window|harbor|street|corridor|filter|mirror|mirror-side|emitter|receiver|impact|axial|prism|prism-close|slit|guide|core|core-close|lab-bench|samples|hall|well] [--panel] [--manual] [--dial mirror|relay|filter|prism|slit|guide|red|corner|split|band|green|blue|rack] [--benchmark] [--1080p] [--filter clear|amber|blue]"
+            std::cerr << "Usage: LightPathReboot [--sandbox] [--start-prism|--start-core] [--capture preview.ppm [--solved] [--night|--power-up|--half-open] [--blocked]"
+                         " [--view reflection|door|worktop|lock|service|ceiling|window|harbor|street|corridor|filter|mirror|mirror-side|emitter|receiver|impact|axial|prism|prism-close|slit|guide|core|core-close|lab-bench|samples|hall|well] [--panel] [--manual] [--dial mirror|relay|filter|prism|slit|guide|red|corner|split|band|green|blue|rack] [--menu] [--assist] [--quality 0|1|2] [--hint] [--scene-time seconds] [--benchmark|--soak] [--1080p] [--filter clear|amber|blue]"
                          " [--player-blocks] [--unaligned]]\n";
             return 1;
         }

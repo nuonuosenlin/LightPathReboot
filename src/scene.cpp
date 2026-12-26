@@ -48,10 +48,18 @@ void lab::addDoor(Scene& scene, float x, float z, const DoorState& door)
         scene.boxes.push_back({{x + side * 1.47f, 1.65f, z + 0.28f}, {0.22f, 3.3f, 0.54f}, metal});
         scene.boxes.back().material=Material::Aluminium;
         scene.boxes.push_back({{x + side * 1.51f, 1.50f, z + 0.58f}, {0.065f, 2.53f, 0.065f}, status, 0, 1.6f});
-        const float panelX = x + side * (0.68f + 1.38f * door.opening);
+        const float panelX = x + side * (0.68f + 1.38f * door.travel());
         scene.boxes.push_back({{panelX, 1.47f, z}, {1.36f, 2.94f, 0.23f}, dark});
         scene.boxes.push_back({{panelX, 1.47f, z + 0.095f}, {1.27f, 2.76f, 0.08f}, cladding});
         scene.boxes.back().material=Material::Coating;
+    }
+    // Paired indicator segments follow the moving leaves, outside collision.
+    for(int i=0;i<12;++i){
+        float offset=(i-5.5f)*.135f;
+        float phase=door.opening*6.f-std::abs(i-5.5f);
+        float flash=door.unlocked?std::max(0.f,1.f-std::abs(phase)*2.f):0.f;
+        scene.details.push_back({{x+offset,3.25f,z+.637f},{.119f,.062f,.012f},
+                                 status,0,door.unlocked?(phase>=0?2.1f:.2f)+flash*4.f:.25f});
     }
     scene.boxes.push_back({{x, 3.24f, z + 0.30f}, {3.15f, 0.33f, 0.57f}, metal});
     scene.boxes.push_back({{x, 3.25f, z + 0.61f}, {1.68f, 0.085f, 0.04f}, status, 0, 1.45f});

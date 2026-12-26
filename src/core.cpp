@@ -69,6 +69,13 @@ void lab::appendCoreRoom(Scene& s, const Setup& setup)
     desk.bevel=true;
     trim(console+up*.62f,{1.53f,.085f,.69f},steel).bevel=true;
     trim(console+vec3(0,.26f,.32f),{1.31f,.54f,.035f},steel);
+    for(float side:{-1.f,1.f}){
+        trim(console+vec3(side*.69f,-.19f,.335f),{.065f,.78f,.04f},steel).bevel=true;
+        for(float y:{-.48f,.52f})
+            round(console+vec3(side*.68f,y,.361f),.038f,.03f,dark,0,Mesh::Cylinder,Axis::Z);
+    }
+    for(int j=0;j<7;++j)
+        trim(console+vec3(0,-.45f+j*.043f,.337f),{.75f,.018f,.036f},steel);
     const vec3 corner(-1.8f,1.44f,-66.9f);
     auto mirror=[&](vec3 point,vec3 normal,Control c,vec3 color){
         vec3 p=point-glm::normalize(normal)*mirrorFaceOffset;
@@ -84,6 +91,16 @@ void lab::appendCoreRoom(Scene& s, const Setup& setup)
         round(p-up*.83f,.69f,.82f,dark);
         round(p-up*.51f,.73f,.1f,steel);
         round(p-up*.59f,.705f,.05f,color,2);
+        for(int j=0;j<12;++j){
+            float angle=glm::radians(j*30.f);
+            vec3 radial(glm::sin(angle),0,glm::cos(angle));
+            auto& rib=trim(p-up*.95f+radial*.35f,{.052f,.49f,.046f},steel);
+            rib.yaw=angle;
+        }
+        for(int j=0;j<6;++j){
+            float angle=glm::radians(j*60.f);
+            round(p-up*1.235f+vec3(glm::sin(angle),0,glm::cos(angle))*.45f,.055f,.026f,steel);
+        }
     };
     mirror(corner,{1,0,1},Control::RedRelay,tint[0]);
     mirror(hit[0],{1,0,-1},Control::Red,tint[0]);
@@ -109,6 +126,9 @@ void lab::appendCoreRoom(Scene& s, const Setup& setup)
         auto axis=i==0?Axis::X:Axis::Z;
         solid(source[i]-up*.51f-in*.4f,{.79f,1.86f,.79f},dark).bevel=true;
         round(source[i],.58f,.19f,steel,0,Mesh::Cylinder,axis);
+        for(int j=0;j<5;++j)
+            round(source[i]-in*(.12f+.065f*j),.61f,.032f,steel,0,Mesh::Cylinder,axis);
+        round(source[i]-in*.45f,.49f,.16f,dark,0,Mesh::Cylinder,axis);
         round(source[i]+.1f*in,.4f,.03f,i==0?tint[i]:white,4,Mesh::Cylinder,axis);
         auto start=s.beams.size();
         auto flux=vec3(s.power[i]/3.f)*(i==0?vec3(1,0,0):vec3(1));
@@ -147,6 +167,13 @@ void lab::appendCoreRoom(Scene& s, const Setup& setup)
     if(glm::length(glow)==0) glow=vec3(.06f,.14f,.23f);
     round(C-up*1.28f,2.36f,.32f,dark);
     round(C-up*1.09f,2.17f,.07f,steel);
+    for(int j=0;j<16;++j){
+        float angle=glm::radians(j*22.5f);
+        vec3 radial(glm::sin(angle),0,glm::cos(angle));
+        round(C-up*1.044f+radial*.96f,.073f,.035f,steel);
+        auto& lug=trim(C-up*1.23f+radial*1.12f,{.18f,.15f,.18f},steel);
+        lug.yaw=angle;
+    }
     round(C-up*.95f,1.68f,.22f,dark);
     round(C-up*.82f,1.49f,.05f,glow,2,Mesh::Ring);
     round(C,1.04f,1.04f,glow,.36f+s.charge*.18f,Mesh::Sphere);

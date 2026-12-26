@@ -27,10 +27,35 @@ State listen(const Laboratory& game,glm::vec3 forward){
     a.charge=s.charge;
     a.blocked=s.playerInBeam;
     constexpr glm::vec3 machines[]={{.4f,1.4f,-.3f},{3,2,-16},{4,1,-26},lab::prismCenter,lab::reactor};
+    glm::vec3 right(-forward.z,0,forward.x);
+    right/=std::max(.001f,glm::length(right));
+    auto pan=[&](glm::vec3 delta){ return glm::dot(delta,right)/(.6f+glm::length(delta)); };
     glm::vec3 d=machines[int(a.room)]-a.eye;
-    float r=glm::length(d);
-    a.pan=glm::dot(d,glm::vec3(-forward.z,0,forward.x))/(1+r);
-    a.proximity=1/(1+.09f*r*r);
+    Control device=game.active();
+    if(device==Control::None) device=game.aimedControl(forward);
+    if(device!=Control::None){
+        for(const auto& b:s.boxes) if(b.control==device){ d=b.center-a.eye; break; }
+    }
+    a.pan=pan(d);
+    a.proximity=1/(1+.09f*glm::dot(d,d));
+    glm::vec3 gate=a.room==Area::Prism?glm::vec3(lab::prismExitX,1.5f,lab::prismExitZ):
+                   a.room==Area::Filter?glm::vec3(lab::finalExitX,1.5f,lab::finalExitZ):
+                   glm::vec3(lab::exitX,1.5f,-8.36f);
+    a.doorPan=pan(gate-a.eye);
+    a.doorGain=1/(1+.014f*glm::dot(gate-a.eye,gate-a.eye));
+    // Use the closest point on each *finite* visible path. Max avoids a
+    // 201-fold gain increase when the spectral samples overlap.
+    const std::size_t bounds[]={0,s.spectrumStart,s.spectrumStart,s.prismStart,s.coreStart,s.beams.size()};
+    for(auto i=bounds[int(a.room)];i<bounds[int(a.room)+1];++i){
+        auto& beam=s.beams[i];
+        if(beam.inGlass) continue;
+        auto axis=beam.end-beam.start;
+        float t=std::clamp(glm::dot(a.eye-beam.start,axis)/std::max(.000001f,glm::dot(axis,axis)),0.f,1.f);
+        auto delta=beam.start+axis*t-a.eye;
+        float power=std::min(1.f,glm::length(beam.color));
+        float gain=power/(1+2.8f*glm::dot(delta,delta));
+        if(gain>a.beamGain){ a.beamGain=gain; a.beamPan=pan(delta); }
+    }
     return a;
 }
 
@@ -48,22 +73,22 @@ void Mixer::observe(State a){
     }
     if(a.room==last.room){
         if(a.rack!=last.rack){
-            note(455,.13f,.085f,-90,.37f);
-            note(a.rack>last.rack?1520:986,.076f,.28f,0,0,.047f);
+            note(455,.13f,.085f,-90,.37f,0,a.pan);
+            note(a.rack>last.rack?1520:986,.076f,.28f,0,0,.047f,a.pan);
         }
         for(int i=0;i<3;++i){
             if(a.power[i]>last.power[i]) note(330+i*110,.13f,.22f,80);
             if((a.links&~last.links)&(1<<i)) note(523+i*131,.106f,.32f,0,0,0,(i-1)*.45f);
         }
     }
-    if((a.moving || a.dial!=last.dial) && tick<=0){ note(284,.063f,.055f,-44,.54f); tick=.075f; }
-    if(a.snapped && !last.snapped) note(932,.074f,.14f);
+    if((a.moving || a.dial!=last.dial) && tick<=0){ note(284,.063f,.055f,-44,.54f,0,a.pan); tick=.075f; }
+    if(a.snapped && !last.snapped) note(932,.074f,.14f,0,0,0,a.pan);
     if((a.blocked && !last.blocked) || (last.charge>0 && a.charge==0)) note(303,.105f,.25f,-196,.12f);
     if(a.doors&~last.doors){
         float delay=a.doors==1?.85f:0;
         for(int i=0;i<3;++i) note(440*(1+.25f*i),.138f,.69f,0,0,i*.115f);
-        note(80,.142f,.69f,81,.35f,delay,a.pan);
-        note(94,.167f,.18f,-55,.52f,delay+.64f,a.pan);
+        note(80,.142f*a.doorGain,.69f,81,.35f,delay,a.doorPan);
+        note(94,.167f*a.doorGain,.18f,-55,.52f,delay+.64f,a.doorPan);
     }
     last=a;
 }
@@ -85,6 +110,12 @@ void Mixer::render(int16_t* out,int frames,float level,float film){
         hum=std::fmod(hum+pitch*dt,1.f);
         float motor=(.018f+.026f*last.proximity)*(std::sin(tau*hum)+.37f*std::sin(2*tau*hum));
         float l=air*fan+motor*(1-.6f*balance),r=air*fan+motor*(1+.6f*balance);
+        beamLevel+=.001f*(last.beamGain-beamLevel);
+        beamBalance+=.001f*(last.beamPan-beamBalance);
+        beamPhase=std::fmod(beamPhase+dt*392.f,1.f);
+        float beam=beamLevel*(.014f*std::sin(tau*beamPhase)+.036f*fan);
+        l+=beam*(1-beamBalance);
+        r+=beam*(1+beamBalance);
         if(last.charge>0 && last.charge<1){
             phase=std::fmod(phase+dt*(196+216*last.charge),1.f);
             float tone=.064f*std::sin(tau*phase);
@@ -99,6 +130,15 @@ void Mixer::render(int16_t* out,int frames,float level,float film){
             float s=v.gain*env*((1-v.noise)*std::sin(tau*t*(v.hz+.5f*v.sweep*t))+v.noise*n);
             l+=s*(1-v.pan); r+=s*(1+v.pan);
         }
+        // Short, damped wall returns on effects only. Keep film audio dry.
+        constexpr float sends[]={.12f,.22f,.105f,.082f,.19f};
+        wet+=.0005f*(sends[int(last.room)]-wet);
+        float left=roomTail[(cursor-913u)&4095u], right=roomTail[(cursor-1427u)&4095u];
+        float late=roomTail[(cursor-2753u)&4095u];
+        roomTail[cursor]=.5f*(l+r)+.24f*late+.085f*(left+right);
+        cursor=(cursor+1)&4095u;
+        l+=wet*(left+.45f*late);
+        r+=wet*(right+.45f*late);
         if(film>=0){
             // Four overlapping chords, synchronized to the shots even after a seek.
             constexpr float notes[][4]={{110,165,220,329.63f},{130.81f,196,246.94f,392},

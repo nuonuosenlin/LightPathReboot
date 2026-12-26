@@ -63,7 +63,7 @@ struct Shell {
             }
             block({x+sign*1.355f,1.48f,z+.36f},{.032f,2.96f,.33f},rubber);
             // The seal, pressure ribs and lock travel with the physical sliding leaf.
-            float leaf=x+sign*(.68f+1.38f*door.opening);
+            float leaf=x+sign*(.68f+1.38f*door.travel());
             auto trim=[&](vec3 pos,vec3 size,vec3 color,float glow=0){
                 float left=std::max(x-1.36f,pos.x-size.x*.5f);
                 float right=std::min(x+1.36f,pos.x+size.x*.5f);

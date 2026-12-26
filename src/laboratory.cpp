@@ -16,11 +16,24 @@ void Laboratory::reset()
     eye_ = {4.4f, lab::eyeHeight, 6.95f};
     heading_ = glm::radians(41.0f);
     setup_ = {};
+    experiment_=bankB_=false;
     walkPhase_ = stride_ = 0;
     walked_ = false;
     active_=Control::None;
     dragging_=snapped_=false;
+    unlockTime_=-1;
     completed_ = false;
+    refreshScene();
+}
+
+void Laboratory::startFilter()
+{
+    reset();
+    eye_={lab::exitX,lab::eyeHeight,-21.55f};
+    heading_=glm::radians(-5.f);
+    setup_.optics[Control::Mirror]=lab::solutionAngleDegrees;
+    setup_.powerTime=lab::sunsetDuration;
+    setup_.reflectionDoor={1,true};
     refreshScene();
 }
 
@@ -45,6 +58,68 @@ void Laboratory::startCore()
     setup_.prismDoor={1,true};
     eye_={lab::prismExitX,lab::eyeHeight,-54.7f};
     heading_=glm::radians(-20.f);
+    refreshScene();
+}
+
+void Laboratory::startExperiment()
+{
+    reset();
+    experiment_=true;
+    setup_.reflectionDoor=setup_.filterDoor=setup_.prismDoor={1,true};
+    setup_.powerTime=lab::sunsetDuration;
+    alternate_=setup_;
+    auto& o=setup_.optics;
+    o[Control::Mirror]=o[Control::Relay]=lab::solutionAngleDegrees;
+    o[Control::FilterMirror]=lab::filterMirrorSolutionDegrees;
+    o[Control::Prism]=o[Control::GreenPrism]=40;
+    o[Control::Slit]=o[Control::Guide]=o[Control::GreenSlit]=o[Control::Green]=0;
+    o[Control::Red]=-135;
+    o[Control::RedRelay]=135;
+    o[Control::Blue]=-45;
+    setup_.power=glm::ivec3(3);
+    setup_.filters=lab::amberPair;
+    setup_.blueFilters=lab::bluePair;
+    refreshScene();
+}
+
+void Laboratory::restoreEnding()
+{
+    startExperiment();
+    experiment_=false;
+    setup_.charge=setup_.reboot=1.f;
+    completed_=true;
+    eye_={lab::prismExitX,lab::eyeHeight,-54.7f};
+    heading_=glm::radians(-20.f);
+    refreshScene();
+}
+
+void Laboratory::swapBank()
+{
+    if(!experiment_) return;
+    if(active_!=Control::None) setup_.optics[active_]=target_;
+    // Only swap optical parameters. Keep the observer, doors and test blocker.
+    std::swap(setup_.optics,alternate_.optics);
+    std::swap(setup_.filters,alternate_.filters);
+    std::swap(setup_.blueFilters,alternate_.blueFilters);
+    std::swap(setup_.power,alternate_.power);
+    bankB_=!bankB_;
+    if(active_!=Control::None) raw_=target_=setup_.optics[active_];
+    snapped_=dragging_=false;
+    refreshScene();
+}
+
+void Laboratory::nextBench()
+{
+    if(!experiment_) return;
+    finishAdjustment();
+    switch(area()){
+    case Area::Reflection: case Area::Observation: eye_={lab::exitX,lab::eyeHeight,-21.55f}; break;
+    case Area::Filter: eye_={lab::finalExitX,lab::eyeHeight,-36.72f}; break;
+    case Area::Prism: eye_={lab::prismExitX,lab::eyeHeight,-54.7f}; break;
+    case Area::Core: eye_={4.4f,lab::eyeHeight,6.95f}; break;
+    }
+    stride_=walkPhase_=0;
+    walked_=false;
     refreshScene();
 }
 
@@ -73,6 +148,9 @@ void Laboratory::refreshScene()
     const bool thirdUnlocked=prismUnlocked() || (secondUnlocked && scene_.prismActive());
     if (firstUnlocked != reflectionUnlocked() || secondUnlocked != filterUnlocked() ||
         thirdUnlocked!=prismUnlocked()) {
+        unlockedRoom_=thirdUnlocked!=prismUnlocked()?Area::Prism:
+                      secondUnlocked!=filterUnlocked()?Area::Filter:Area::Reflection;
+        unlockTime_=0;
         setup_.reflectionDoor.unlocked = firstUnlocked;
         setup_.filterDoor.unlocked = secondUnlocked;
         setup_.prismDoor.unlocked = thirdUnlocked;
@@ -152,7 +230,7 @@ bool Laboratory::beginAdjustment(glm::vec3 direction)
     return true;
 }
 
-void Laboratory::adjust(float dragFraction, float wheel, bool held)
+void Laboratory::adjust(float dragFraction, float wheel, bool held, bool fine)
 {
     if(active_==Control::None) return;
     const auto d=lab::dial(active_);
@@ -160,9 +238,10 @@ void Laboratory::adjust(float dragFraction, float wheel, bool held)
     dragging_=held;
     // Keep an independent unsnapped pointer so small movements can leave a tick.
     if(dragFraction!=0){
-        raw_=std::clamp(raw_+dragFraction*(d.high-d.low),d.low,d.high);
+        raw_=std::clamp(raw_+dragFraction*(d.high-d.low)*(fine?.125f:1.f),d.low,d.high);
         float tick=std::round(raw_/d.tick)*d.tick;
-        snapped_=std::abs(tick-raw_)<=d.tick*.085f;
+        // Hysteresis prevents chatter near a tick. Fine drag bypasses it.
+        snapped_=!fine && std::abs(tick-raw_)<=d.tick*(snapped_?.125f:.075f);
         target_=snapped_?tick:raw_;
     }
     if(wheel!=0){
@@ -209,15 +288,23 @@ void Laboratory::toggleBlocker()
 
 void Laboratory::updateDoors(float seconds)
 {
+    if(unlockTime_>=0){
+        unlockTime_+=seconds;
+        if(unlockTime_>=2.6f) unlockTime_=-1;
+    }
     bool changed = false;
     if(moving() && seconds>0){
         auto& value=setup_.optics[active_];
         auto d=lab::dial(active_);
-        float travel=seconds*3.2f*(d.high-d.low);
-        value=std::abs(target_-value)<=travel?target_:value+std::copysign(travel,target_-value);
+        // Slew limit for long throws, exponential braking near the setpoint.
+        float gap=target_-value;
+        float limit=seconds*4.f*(d.high-d.low);
+        float step=std::clamp(gap*(-std::expm1(-36.f*seconds)),-limit,limit);
+        value=std::abs(gap)<=d.fine*1.01f || std::abs(gap-step)<d.fine*.2f
+             ?target_:value+step;
         changed=true;
     }
-    if(!completed_ && seconds>0 && !changed && !dragging_ && (scene_.white() || setup_.charge>=1)){
+    if(!experiment_ && !completed_ && seconds>0 && !changed && !dragging_ && (scene_.white() || setup_.charge>=1)){
         float charging=std::min(seconds,(1-setup_.charge)*2.f);
         setup_.charge=std::min(1.f,setup_.charge+charging*.5f);
         setup_.reboot=std::min(1.f,setup_.reboot+(seconds-charging)/3.f);

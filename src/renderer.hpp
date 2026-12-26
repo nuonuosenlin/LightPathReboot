@@ -35,6 +35,9 @@ private:
     unsigned int micro_=0;
     unsigned int rawDepthSampler_=0, environment_=0, postFbo_=0, display_=0, aa_=0;
     void loadMaterials(const std::filesystem::path& folder);
+    unsigned int indirect_=0, indirectProgram_=0;
+    glm::vec3 probeEye_{};
+    float probeTime_= -1.f, probeNight_= -1.f, probeGrid_= -1.f;
     int hdrWidth_ = 0, hdrHeight_ = 0;
     void resizeHDR(int width, int height);
     unsigned int boxProgram_ = 0;

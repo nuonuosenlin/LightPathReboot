@@ -11,6 +11,7 @@ struct State {
     glm::ivec3 power{};
     unsigned rack=0, doors=0, links=0;
     float dial=0, charge=0, pan=0, proximity=0;
+    float beamPan=0, beamGain=0, doorPan=0, doorGain=1;
     bool moving=false, blocked=false, snapped=false;
 };
 State listen(const Laboratory&,glm::vec3 forward);
@@ -23,6 +24,10 @@ class Mixer {
     State last{};
     bool started=false;
     float phase=0, score=-1;
+    // Asymmetric early reflections, in samples at 48 kHz.
+    std::array<float,4096> roomTail{};
+    unsigned cursor=0;
+    float beamPhase=0, beamLevel=0, beamBalance=0, wet=0;
     float distance=0, tick=0, fan=0, hum=0, pitch=0, air=0, volume=0, balance=0;
     void note(float hz,float gain,float length,float sweep=0,float noise=0,float delay=0,float pan=0);
 public:

@@ -1,5 +1,6 @@
 #include "scene.hpp"
 #include <glm/trigonometric.hpp>
+#include <glm/geometric.hpp>
 #include <algorithm>
 #include <cmath>
 
@@ -63,28 +64,108 @@ struct Fitout {
             part(p+vec3(w*(.26f+.06f*j),-h*.465f,.058f),{w*.035f,.01f,.01f},accent,.87f);
     }
     void notebook(vec3 p){
-        part(p,{.46f,.025f,.35f},brass,0,-.18f);
-        part(p+vec3(.015f,.017f,0),{.422f,.014f,.33f},paper,0,-.18f);
-        for(int i=0;i<5;++i)
-            part(p+vec3(.014f-i*.005f,.026f,-.10f+i*.035f),{i==4?.12f:.28f,.003f,.008f},ink,0,-.18f);
-        part(p+vec3(.24f,.038f,.01f),{.017f,.016f,.27f},amber,0,.29f);
+        // Position paper, binding and writing in the same local frame.
+        constexpr float yaw=-.18f;
+        auto at=[&](float x,float y,float z){
+            return p+vec3(x*std::cos(yaw)+z*std::sin(yaw),y,z*std::cos(yaw)-x*std::sin(yaw));
+        };
+        part(p,{.46f,.024f,.35f},ink,0,yaw).bevel=true;
+        part(at(.006f,.020f,0),{.431f,.016f,.331f},paper,0,yaw);
+        part(at(-.199f,.029f,0),{.017f,.003f,.332f},brass,0,yaw);
+        part(at(.104f,.027f,-.169f),{.047f,.002f,.031f},amber,0,yaw);
+        part(at(-.082f,.029f,-.118f),{.145f,.001f,.011f},ink,0,yaw);
+        for(int i=0;i<8;++i){
+            float z=-.08f+i*.026f;
+            float w=.118f+.019f*((i*3)%5);
+            part(at(-.155f+w*.5f,.029f,z),{w,.001f,.003f},steel,0,yaw);
+            if(i%3!=2) part(at(.095f,.029f,z),{.046f,.001f,.003f},steel,0,yaw);
+        }
+        for(int i=0;i<6;++i)
+            part(at(-.21f,.028f,i*.052f-.13f),{.043f,.007f,.006f},steel,0,yaw);
+        auto pen=[&](float z,float diameter,float length,vec3 finish){
+            tube(at(.164f,.037f,z),diameter,length,finish,Axis::Z).yaw=yaw;
+        };
+        pen(.009f,.018f,.177f,brass);
+        pen(-.109f,.020f,.059f,ink);
+        pen(-.078f,.021f,.005f,steel);
+        pen(.111f,.012f,.027f,steel);
+        pen(.128f,.004f,.007f,ink);
+        part(at(.164f,.048f,-.096f),{.005f,.004f,.071f},steel,0,yaw);
+    }
+    void cabinet(vec3 p,float width,float height,float depth,int drawers){
+        // Visible carcass sits inside the existing solid picking and collision envelope.
+        const float face=p.z+depth*.5f;
+        part({p.x,p.y+.065f,p.z},{width-.18f,.13f,depth-.12f},ink);
+        for(float sign:{-1.f,1.f})
+            part({p.x+sign*(width*.5f-.025f),p.y+height*.54f,p.z},{.05f,height-.13f,depth},enamel).bevel=true;
+        part({p.x,p.y+height*.52f,p.z-depth*.5f+.025f},{width-.10f,height-.14f,.05f},enamel);
+        const float bay=(width-.14f)/drawers;
+        for(int i=0;i<drawers;++i){
+            float x=p.x+(i+.5f-drawers*.5f)*bay;
+            // A recessed dark liner remains visible through the drawer gaps.
+            part({x,p.y+height*.54f,face-.044f},{bay-.006f,height-.16f,.018f},ink);
+            const float bottom=p.y+.14f, step=(height-.16f)/3;
+            for(int j=0;j<3;++j){
+                float y=bottom+(j+.5f)*step;
+                part({x,y,face-.016f},{bay-.023f,step-.012f,.045f},steel).bevel=true;
+                for(float side:{-1.f,1.f})
+                    part({x+side*.122f,y,face+.024f},{.025f,.025f,.036f},ink);
+                part({x,y,face+.048f},{.278f,.021f,.019f},ink).bevel=true;
+                part({x+bay*.32f,y,face+.009f},{.087f,.043f,.006f},ink);
+                part({x+bay*.32f,y,face+.013f},{.078f,.033f,.003f},paper);
+            }
+        }
+    }
+    void cable(vec3 a,vec3 b,float diameter=.024f){
+        // The supplied segments are horizontal or vertical.
+        vec3 delta=b-a;
+        float length=std::sqrt(glm::dot(delta,delta));
+        if(length<.001f) return;
+        auto& segment=tube((a+b)*.5f,diameter,length,rubber,
+                           std::abs(delta.y)>.001f?Axis::Y:Axis::Z);
+        if(segment.axis==Axis::Z) segment.yaw=std::atan2(delta.x,delta.z);
+        part(b,vec3(diameter),rubber).mesh=Mesh::Sphere;
+    }
+    void opticalRail(vec3 p,float length){
+        part(p,{length,.062f,.34f},steel).bevel=true;
+        for(float z:{-.118f,.118f}){
+            part(p+vec3(0,.035f,z),{length-.03f,.012f,.028f},ink);
+            for(int i=0;i<int(length/.10f);++i){
+                float x=-length*.5f+.065f+i*.10f;
+                tube(p+vec3(x,.035f,z),.022f,.008f,ink);
+            }
+        }
+        for(float side:{-1.f,1.f})
+            part(p+vec3(side*(length*.5f-.03f),-.032f,0),{.06f,.07f,.36f},rubber);
     }
     void chair(vec3 p){
         auto& body=solid(p+vec3(0,.35f,0),{.64f,.7f,.62f},ink);
         body.mesh=Mesh::Hidden;
-        tube(p+vec3(0,.28f,0),.10f,.41f,steel);
+        tube(p+vec3(0,.24f,0),.12f,.32f,ink);
+        tube(p+vec3(0,.40f,0),.073f,.23f,steel);
+        tube(p+vec3(0,.455f,0),.22f,.065f,ink);
+        part(p+vec3(.13f,.455f,-.12f),{.28f,.028f,.035f},steel);
         for(int j=0;j<5;++j){
             float a=j*2*pi/5;
             vec3 r(std::sin(a),0,std::cos(a));
             part(p+.17f*r+vec3(0,.11f,0),{.061f,.055f,.35f},steel,0,a);
-            tube(p+.32f*r+vec3(0,.056f,0),.105f,.06f,rubber,Axis::X);
+            tube(p+.30f*r+vec3(0,.093f,0),.051f,.11f,steel);
+            for(float side:{-1.f,1.f}){
+                vec3 tangent(std::cos(a),0,-std::sin(a));
+                auto& wheel=tube(p+.30f*r+side*.038f*tangent+vec3(0,.059f,0),.112f,.035f,rubber,Axis::X);
+                wheel.yaw=a;
+            }
         }
         auto& seat=part(p+vec3(0,.52f,0),{.63f,.13f,.56f},rubber);
-        seat.bevel=true;
+        seat.mesh=Mesh::Sphere;
         seat.material=Material::Cloth;
-        solid(p+vec3(0,.89f,.28f),{.56f,.73f,.12f},ink);
+        solid(p+vec3(0,.89f,.28f),{.56f,.73f,.12f},ink).mesh=Mesh::Hidden;
+        part(p+vec3(0,.89f,.28f),{.56f,.73f,.13f},ink).mesh=Mesh::Sphere;
+        part(p+vec3(0,.71f,.254f),{.16f,.41f,.07f},ink).bevel=true;
         auto& pad=part(p+vec3(0,.89f,.346f),{.42f,.50f,.025f},rubber);
-        pad.bevel=true;
+        pad.mesh=Mesh::Sphere;
+        pad.size={.49f,.62f,.072f};
+        part(p+vec3(0,.89f,.216f),{.49f,.62f,.072f},rubber).mesh=Mesh::Sphere;
         pad.material=Material::Cloth;
         for(float side:{-1.f,1.f}){
             part(p+vec3(side*.30f,.64f,0),{.04f,.29f,.044f},steel);
@@ -130,7 +211,8 @@ void lab::furnishLab(Scene& s)
         d.part({-5.79f,.985f,-4.794f+i*.049f},{.57f,.01f,.021f},steel);
     d.notebook({-5.05f,.944f,-4.72f});
     d.chair({-5.55f,0,-3.79f});
-    d.solid({-4.29f,1.f,-5.15f},{1.19f,.134f,.37f},ink);
+    d.solid({-4.29f,1.f,-5.15f},{1.19f,.134f,.37f},ink).mesh=Mesh::Hidden;
+    d.opticalRail({-4.29f,1.03f,-5.15f},1.19f);
     for(int i=0;i<3;++i){
         vec3 p(-4.72f+.42f*i,1.42f,-5.15f);
         d.tube(p-vec3(0,.22f,0),.042f,.35f,steel);
@@ -143,19 +225,38 @@ void lab::furnishLab(Scene& s)
     d.notebook({5.58f,.852f,-4.74f});
     d.chair({5.87f,0,-3.87f});
     // Bench visible in the foreground from the entry.
-    d.solid({-3.96f,.42f,3.82f},{3.18f,.84f,1.08f},ink);
+    d.solid({-3.96f,.42f,3.82f},{3.18f,.84f,1.08f},ink).mesh=Mesh::Hidden;
+    d.cabinet({-3.96f,0,3.82f},3.18f,.84f,1.08f,3);
     d.solid({-3.96f,.883f,3.82f},{3.31f,.086f,1.18f},paper).material=Material::Laminate;
-    for(int i=0;i<3;++i){
-        float x=-4.92f+i*.96f;
-        d.part({x,.43f,4.37f},{.89f,.71f,.033f},steel).bevel=true;
-        d.part({x,.68f,4.41f},{.36f,.031f,.07f},rubber);
-    }
+
     d.notebook({-3.12f,.94f,4.07f});
-    d.solid({-4.55f,1.14f,3.79f},{1.14f,.43f,.58f},enamel);
+    d.solid({-4.55f,1.14f,3.79f},{1.14f,.43f,.58f},enamel).mesh=Mesh::Hidden;
+    d.part({-4.55f,1.14f,3.79f},{1.14f,.43f,.58f},enamel).bevel=true;
+    d.part({-4.55f,1.14f,4.084f},{1.10f,.375f,.025f},ink).bevel=true;
+    d.part({-4.30f,1.24f,4.102f},{.31f,.098f,.018f},{.026f,.12f,.16f},.18f);
+    for(int i=0;i<7;++i)
+        d.part({-4.415f+i*.038f,1.235f,4.114f},{.016f,.035f+.006f*(i%3),.008f},cyan,.68f);
+    for(float x:{-5.06f,-4.04f}) for(float y:{.98f,1.30f})
+        d.tube({x,y,4.104f},.023f,.018f,steel,Axis::Z);
+    for(int i=0;i<6;++i)
+        d.part({-4.547f,1.359f,3.63f+i*.055f},{.68f,.013f,.022f},ink);
+    for(float x:{-4.92f,-4.18f})
+        d.part({x,.936f,3.79f},{.14f,.033f,.39f},rubber).bevel=true;
     d.tube({-4.67f,1.15f,4.1f},.30f,.12f,ink,Axis::Z);
     d.tube({-4.67f,1.15f,4.17f},.218f,.026f,cyan,Axis::Z,.32f);
-    for(int j=0;j<3;++j)
-        d.tube({-4.32f+j*.098f,1.13f,4.1f},.059f,.07f,brass,Axis::Z);
+    for(int j=0;j<3;++j){
+        float x=-4.32f+j*.098f;
+        d.tube({x,1.13f,4.102f},.081f,.012f,steel,Axis::Z);
+        d.tube({x,1.13f,4.123f},.059f,.034f,brass,Axis::Z);
+        d.tube({x,1.13f,4.141f},.047f,.004f,ink,Axis::Z);
+        d.part({x,1.145f,4.144f},{.004f,.016f,.002f},paper);
+    }
+    d.tube({-4.07f,1.08f,3.477f},.055f,.043f,steel,Axis::Z);
+    d.cable({-4.07f,1.08f,3.455f},{-4.07f,.954f,3.455f});
+    d.cable({-4.07f,.954f,3.455f},{-3.06f,.954f,3.29f});
+    d.cable({-3.06f,.954f,3.29f},{-3.06f,.954f,3.237f});
+    d.cable({-3.06f,.954f,3.237f},{-3.06f,.20f,3.237f});
+    d.part({-3.06f,.20f,3.24f},{.11f,.09f,.042f},ink).bevel=true;
     d.tube({-5.10f,1.31f,3.47f},.041f,.81f,steel);
     d.part({-4.61f,1.74f,3.47f},{1.05f,.09f,.13f},steel);
     d.part({-4.61f,1.68f,3.47f},{.94f,.024f,.11f},paper,1.55f);
@@ -178,18 +279,25 @@ void lab::furnishAnalysis(Scene& s)
     // Recessed instrument cabinets, sample cassette library and spectral readouts.
     for(int k=0;k<3;++k){
         float x=-2.95f+2.48f*k;
-        d.solid({x,.55f,-31.97f},{2.38f,1.1f,1.09f},enamel);
+        d.solid({x,.55f,-31.97f},{2.38f,1.1f,1.09f},enamel).mesh=Mesh::Hidden;
+        d.cabinet({x,0,-31.97f},2.38f,1.1f,1.09f,3);
         d.solid({x,1.16f,-31.97f},{2.43f,.12f,1.2f},steel).material=Material::Laminate;
-        for(int i=-1;i<=1;++i){
-            d.part({x+i*.764f,.55f,-31.41f},{.71f,.87f,.042f},steel).bevel=true;
-            d.part({x+i*.764f,.83f,-31.37f},{.41f,.052f,.027f},ink);
-        }
+
         d.solid({x,2.38f,-32.8f},{2.38f,2.76f,.26f},enamel);
         d.screen({x,2.73f,-32.56f},2.08f,cyan,k+1);
+        for(float side:{-1.f,1.f}){
+            d.cable({x+side*.92f,2.15f,-32.49f},{x+side*.92f,1.23f,-32.49f},.018f);
+            d.part({x+side*.92f,1.83f,-32.47f},{.04f,.075f,.038f},steel);
+        }
         d.part({x,3.57f,-32.59f},{2.21f,.09f,.13f},white,1.45f);
         for(int i=0;i<5;++i){
             float px=x+(i-2)*.39f;
             d.solid({px,1.52f,-32.14f},{.33f,.60f,.45f},ink);
+            for(float side:{-1.f,1.f}){
+                d.part({px+side*.147f,1.52f,-31.896f},{.022f,.53f,.036f},steel);
+                d.tube({px+side*.128f,1.79f,-31.89f},.022f,.017f,steel,Axis::Z);
+            }
+            d.part({px,1.305f,-31.901f},{.18f,.035f,.012f},paper);
             d.part({px,1.56f,-31.90f},{.255f,.41f,.04f},plates[i].pass,.66f);
             d.part({px,1.86f,-32.14f},{.19f,.083f,.11f},steel);
         }

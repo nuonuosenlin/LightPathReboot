@@ -39,6 +39,8 @@ add_custom_command(TARGET LightPathReboot POST_BUILD
             "${CMAKE_CURRENT_SOURCE_DIR}/Start-Prism.cmd" "$<TARGET_FILE_DIR:LightPathReboot>/Start-Prism.cmd"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${CMAKE_CURRENT_SOURCE_DIR}/Start-Core.cmd" "$<TARGET_FILE_DIR:LightPathReboot>/Start-Core.cmd"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/Start-Experiment.cmd" "$<TARGET_FILE_DIR:LightPathReboot>/Start-Experiment.cmd"
     COMMAND ${CMAKE_COMMAND} -E copy_directory
             "${CMAKE_CURRENT_SOURCE_DIR}/assets" "$<TARGET_FILE_DIR:LightPathReboot>/assets"
     VERBATIM)

@@ -1,5 +1,6 @@
 #pragma once
 #include "laboratory.hpp"
+#include "profile.hpp"
 #include <filesystem>
 #include <glm/vec2.hpp>
 #include <glm/vec4.hpp>
@@ -14,6 +15,12 @@ struct Interface {
     bool open=false, tuning=false, snapped=false, looking=true, overview=false;
     bool guide=true, help=false, record=false, blocker=false;
     int hover=-1, volume=8;
+    bool experiment=false, bankB=false;
+    const Profile* settings=nullptr;
+    int menu=-1;
+    bool saveError=false;
+    bool precision=false, advanceHint=false, resetHints=false;
+    float target=0, unlockTime=-1;
     glm::vec3 eye{}, forward{};
 };
 
@@ -29,11 +36,15 @@ class Hud {
     float width(const Text&,float);
     void text(float,float,const Text&,float,Color,float align=0);
     void key(float,float,const Text&);
+    Control hintDevice=Control::None;
+    int hintLevel=0;
+    void hint(const Interface&,Control);
     void task(const Interface&);
     void target(const Interface&,Control);
     void dial(const Interface&);
     void filters(const Interface&);
     void manual(const Interface&);
+    void pauseMenu(const Interface&);
 public:
     explicit Hud(const std::filesystem::path&);
     ~Hud();

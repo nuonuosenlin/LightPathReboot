@@ -69,6 +69,14 @@ void lab::instrumentDetails(Scene& s)
             scale.panel({0,y+.069f,first?.405f:.34f},{.014f,.004f,i%3?.037f:.072f},
                         i%3?iron:enamel,i%3?0:.43f).bevel=false;
         }
+        // Fixed mounting bolts and a recessed rotary encoder housing.
+        for(float side:{-1.f,1.f}){
+            base.stock({side*.27f,y+.032f,0},.062f,.025f,steel);
+            base.stock({side*.27f,y+.047f,0},.031f,.006f,iron);
+        }
+        base.panel({0,y-.11f,.29f},{.27f,.14f,.11f},iron);
+        for(int i=0;i<3;++i)
+            base.stock({-.074f+i*.074f,y-.11f,.354f},.038f,.024f,brass,Axis::Z);
         Assembly head{s,base.origin,yaw};
         head.panel({-.30f,y+.095f,0},{first?.27f:.15f,.021f,.042f},brass,.68f);
         for(float side : {-1.f,1.f}){
@@ -86,6 +94,10 @@ void lab::instrumentDetails(Scene& s)
         for(int i=-4;i<=4;++i)
             head.panel({.133f,1.443f,i*.06f},{.009f,.094f,.024f},steel);
         head.panel({0,1.03f,0},{.265f,.106f,.55f},steel);
+        for(float side:{-1.f,1.f}){
+            head.stock({.12f,1.44f,side*.36f},.077f,.094f,iron,Axis::X);
+            head.stock({.178f,1.44f,side*.36f},.09f,.024f,brass,Axis::X);
+        }
     };
 
     auto source=[&](vec3 aperture,vec3 light,int id){
@@ -100,6 +112,11 @@ void lab::instrumentDetails(Scene& s)
         a.stock({-.037f,0,0},.36f,.063f,iron,Axis::X);
         a.stock({-.018f,0,0},.25f,.033f,light,Axis::X,1.15f,Mesh::Ring);
         a.stock({-.014f,0,0},.186f,.027f,light,Axis::X,3.3f);
+        a.panel({-.94f,-.23f,0},{.14f,.16f,.24f},iron);
+        for(float z:{-.066f,.066f}){
+            a.stock({-1.026f,-.23f,z},.058f,.06f,steel,Axis::X);
+            a.stock({-1.071f,-.23f,z},.043f,.044f,iron,Axis::X);
+        }
         a.panel({-.74f,.262f,0},{.31f,.065f,.152f},iron);
         a.panel({-.74f,.3f,0},{.24f,.019f,.06f},brass,1.32f);
         a.panel({-.62f,-.425f,0},{.52f,.44f,.535f},steel);
@@ -129,6 +146,10 @@ void lab::instrumentDetails(Scene& s)
         for(int i=0;i<12;++i){
             float t=i*glm::two_pi<float>()/12;
             a.stock({.355f*glm::sin(t),.355f*glm::cos(t),-.017f},.027f,.015f,iron,Axis::Z);
+        }
+        for(float side:{-1.f,1.f}){
+            a.panel({side*.37f,-.22f,-.12f},{.055f,.13f,.15f},steel);
+            a.stock({side*.37f,-.22f,-.03f},.035f,.022f,iron,Axis::Z);
         }
         a.number(id,-.548f,id==3?-.185f:-.04f);
     };

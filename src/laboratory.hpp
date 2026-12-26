@@ -18,11 +18,21 @@ public:
     bool snapped() const { return snapped_; }
     bool moving() const { return active_!=Control::None && setup_.optics[active_]!=target_; }
     bool beginAdjustment(glm::vec3 direction);
-    void adjust(float dragFraction, float wheel, bool held);
+    void adjust(float dragFraction, float wheel, bool held, bool fine=false);
+    float target() const { return target_; }
+    float unlockTime() const { return unlockTime_; }
+    Area unlockedRoom() const { return unlockedRoom_; }
     void resetDevice();
     void finishAdjustment();
+    void startFilter();
     void startPrism();
     void startCore();
+    void startExperiment();
+    void restoreEnding();
+    bool experimenting() const { return experiment_; }
+    bool bankB() const { return bankB_; }
+    void swapBank();
+    void nextBench();
     bool transfer(int channel, glm::vec3 direction);
     bool completed() const { return completed_; }
     bool blockerPresent() const { return setup_.blockerPresent; }
@@ -44,9 +54,13 @@ private:
     float walkPhase_ = 0, stride_ = 0;
     bool walked_ = false;
     Control active_=Control::None;
+    float unlockTime_=-1;
+    Area unlockedRoom_=Area::Reflection;
     float raw_=0, target_=0;
     bool snapped_=false, dragging_=false;
     bool completed_ = false;
+    bool experiment_=false, bankB_=false;
+    lab::Setup alternate_{};
 
     void refreshScene();
     bool canStandAt(glm::vec3 eye) const;

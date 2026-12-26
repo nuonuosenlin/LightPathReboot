@@ -1,5 +1,7 @@
 #include "laboratory.hpp"
 #include "story.hpp"
+#include "profile.hpp"
+#include <chrono>
 #include "harbor.hpp"
 #include "sound.hpp"
 #include "spectrum_panel.hpp"
@@ -223,6 +225,7 @@ int main()
         check(solutions==1,"legacy 100 sample grid retains its calibrated solution");
         Laboratory game;
         game.startPrism();
+        check(game.unlockTime()<0,"direct prism start does not replay previous unlocks");
         check(game.area()==Area::Prism && game.filterUnlocked() && game.reflectionUnlocked() &&
               !game.prismUnlocked() && !game.completed(),"direct start leaves the third puzzle unsolved");
         moveZ(game,-32.9f);
@@ -259,6 +262,12 @@ int main()
         check(game.beginAdjustment(aimAt(game,firstMirror)),"lock onto a reachable device");
         auto fixedEye=game.eye();
         game.move({0,0,1});
+        game.adjust(1.6f/70.f,0,true,true);
+        game.updateDoors(.2f);
+        check(!game.snapped() && std::abs(game.optics()[Control::Mirror]+14.8f)<.001f,
+              "precision drag has eighth sensitivity and avoids snap");
+        game.resetDevice();
+        game.updateDoors(.2f);
         game.adjust(-30.2f/70.f,0,true);
         game.updateDoors(.04f);
         check(game.eye()==fixedEye && game.moving() && game.optics()[Control::Mirror]<-15 &&
@@ -266,6 +275,8 @@ int main()
         game.updateDoors(.2f);
         check(game.snapped() && game.scene().receiverActive && !game.reflectionUnlocked(),
               "passing a live receiver during a drag never opens a gate");
+        game.adjust(-.3f/70.f,0,true);
+        check(game.snapped() && game.target()==-45.f,"small jitter does not break a captured tick");
         game.adjust(0,1,true);
         game.updateDoors(.02f);
         check(!game.snapped() && std::abs(game.optics()[Control::Mirror]+44.9f)<.001f,
@@ -285,6 +296,11 @@ int main()
               "first receiver unlocks the corridor");
         game.updateDoors(.4f);
         check(game.scene().powerTime > .39f, "power sequence starts");
+        game.updateDoors(0);
+        check(game.unlockedRoom()==Area::Reflection && game.unlockTime()==.4f,
+              "unlock feedback follows gameplay time and pauses");
+        check(lab::DoorState{.25f,true}.travel()<.25f && lab::DoorState{.75f,true}.travel()>.75f,
+              "door travel accelerates then brakes");
         game.updateDoors(1.5f);
         moveX(game, lab::exitX);
         moveZ(game, -12.4f);
@@ -303,6 +319,7 @@ int main()
         moveZ(game,-16.f);
         moveX(game,lab::exitX);
         game.updateDoors(40.f);
+        check(game.unlockTime()<0,"unlock notification expires and stays dismissed");
         moveZ(game,-5.f);
         check(game.area()==Area::Reflection && game.scene().powerTime==lab::sunsetDuration,"night survives backtracking");
         moveZ(game,-16.f);
@@ -381,7 +398,7 @@ int main()
             const auto incoming=glm::normalize(initial[i].end-initial[i].start);
             const auto outgoing=glm::normalize(initial[i+1].end-initial[i+1].start);
             const auto normal=lab::prismNormal(1,glm::radians(game.optics()[Control::Prism]));
-            if(lab::glassIndex(float(initial[i].nm))*glm::length(glm::cross(incoming,normal))>1.f &&
+            if(initial[i].totalReflection && lab::glassIndex(float(initial[i].nm))*glm::length(glm::cross(incoming,normal))>1.f &&
                glm::distance(glm::reflect(incoming,normal),outgoing)<.0001f) ++reflected;
         }
         check(reflected==game.scene().internalReflections,"total internal reflection satisfies the critical angle and reflection law");
@@ -460,7 +477,7 @@ int main()
                        lab::glassIndex(float(nm))>lab::glassIndex(nm+1.f);
             previousX=screenX;
             joined &= inner.inGlass && !outer.inGlass && inner.start==prism.beams[first].end &&
-                      inner.end==outer.start && outer.divergence>0;
+                      !inner.totalReflection && inner.end==outer.start && outer.divergence>0;
         }
         check(maxError<.0001f,"all wavelength samples obey Snell law at entry and exit");
         check(count==201 && ordered && joined,"continuous paths spread monotonically from violet to red");
@@ -473,7 +490,7 @@ int main()
             glm::vec3 in=glm::normalize(part.end-part.start);
             glm::vec3 out=glm::normalize(prism.beams[j+1].end-part.end);
             const auto normal=glm::normalize(in-out);
-            check(std::abs(glm::dot(in,out))<.04f &&
+            check(part.totalReflection && std::abs(glm::dot(in,out))<.04f &&
                   lab::glassIndex(float(part.nm))*sine(in,normal)>1.f &&
                   glm::distance(part.end,prism.beams[j+1].start)<.00001f,
                   "guide turns the ray through 90 degrees above critical angle");
@@ -573,6 +590,7 @@ int main()
         check(!story.running() && game.completed(),"ending releases control after final shot");
         check(game.completed() && game.scene().reboot==1,"reboot persists after crossing a beam");
         game.startCore();
+        check(game.unlockTime()<0,"direct core start does not replay previous unlocks");
         check(game.prismUnlocked() && !game.completed() && game.scene().power==glm::ivec3(5,3,1)
               && !game.scene().connected(),"direct start restores unsolved fourth room");
         lab::Setup trial;
@@ -620,6 +638,73 @@ int main()
         check(story.remaining==0,"room log expires and stays dismissed");
         story.update(.1f,Area::Reflection,{-3,1,4},false,false,false,false);
         check(story.line==5,"optional notebook log near desk");
+        Profile userPrefs;
+        auto folder=std::filesystem::temp_directory_path()/
+            ("LightPathTest-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        auto file=folder/"profile.txt";
+        check(!userPrefs.load(file) && userPrefs.unlocked==1,"fresh player starts in reflection lab");
+        check(userPrefs.advance(2,false) && userPrefs.save(file),"save the second room checkpoint");
+        userPrefs.quality=0; userPrefs.assist=true; userPrefs.resolution=2;
+        userPrefs.volume=3; userPrefs.muted=true; userPrefs.sensitivity=7;
+        check(userPrefs.advance(4,true) && !userPrefs.advance(1,false) && userPrefs.save(file),
+              "atomic replacement retains completion after replay");
+        Profile loaded;
+        check(loaded.load(file) && loaded.finished && loaded.unlocked==4 && loaded.assist &&
+              loaded.muted && loaded.volume==3 && loaded.speed()==1.75f && loaded.width()==1920 &&
+              loaded.height()==1080 && !loaded.effects()[2],"read back saved options and chapter");
+        std::ofstream(file)<<"LPR1 4 1 2 99 1 0 0 0";
+        check(!loaded.load(file) && loaded.resolution==2,"invalid resolution cannot index a preset");
+        std::ofstream(file)<<"LPR1 4";
+        check(!loaded.load(file) && loaded.volume==3,"truncated profile rejected without partial changes");
+        std::filesystem::remove(file);
+        std::filesystem::remove(folder);
+        Laboratory bench;
+        bench.startFilter();
+        check(bench.area()==Area::Filter && bench.reflectionUnlocked() && !bench.filterUnlocked()
+              && !bench.rack(),"second chapter loads at the unsolved filter bench");
+        bench.restoreEnding();
+        check(bench.area()==Area::Core && bench.completed() && !bench.experimenting() &&
+              bench.scene().white() && bench.scene().reboot==1,"completed game restores powered lab");
+        Story restored;
+        restored.played=true;
+        restored.update(.1f,bench.area(),bench.eye(),true,true,false,false);
+        check(!restored.running(),"loading completed game does not auto-play ending");
+        restored.update(.1f,bench.area(),bench.eye(),true,true,false,true);
+        check(restored.running(),"ending remains replayable after restart");
+        bench.startExperiment();
+        check(bench.experimenting() && !bench.bankB() && bench.scene().receiverActive &&
+              bench.scene().filterReceiverActive && bench.scene().prismActive() && bench.scene().white(),
+              "experiment A starts with four calibrated benches");
+        bench.updateDoors(9.f);
+        check(!bench.scene().charge && !bench.completed() && bench.unlockTime()<0,
+              "sandbox cannot start the ending or lock out instruments");
+        auto position=bench.eye();
+        auto left=sound::listen(bench,{0,0,-1}),right=sound::listen(bench,{0,0,1});
+        check(left.beamGain>0 && left.beamPan<0 && std::abs(left.beamPan+right.beamPan)<.001f &&
+              left.doorPan<0 && right.doorPan>0,"turning reverses beam and gate azimuth");
+        bench.swapBank();
+        check(bench.bankB() && !bench.scene().receiverActive && bench.eye()==position &&
+              !bench.scene().white() && bench.prismUnlocked(),"bank B keeps open doors and observer");
+        for(auto room:{Area::Filter,Area::Prism,Area::Core,Area::Reflection}){
+            bench.nextBench();
+            bool clear=bench.area()==room;
+            for(auto& b:bench.scene().boxes) clear &= !playerOverlaps(b,bench.eye());
+            check(clear,"bench jump lands in clear walkable space");
+        }
+        moveX(bench,firstMirror.x);
+        moveZ(bench,1.75f);
+        check(bench.beginAdjustment(aimAt(bench,firstMirror)),"sandbox supports live adjustment");
+        bench.adjust(0,1,false);
+        bench.swapBank();
+        check(bench.target()==-45 && !bench.moving(),"switching bank updates the active dial");
+        bench.swapBank();
+        check(std::abs(bench.target()+14.9f)<.001f,"each bank retains its own edits");
+        bench.finishAdjustment();
+        std::swap(game,bench);
+        game.nextBench();
+        std::swap(game,bench);
+        check(!game.experimenting() && !game.reflectionUnlocked() && game.eye()==position,
+              "campaign position and progress survive an experiment");
         sound::Mixer mix;
         auto state=sound::listen(game,{0,0,-1});
         mix.observe(state);
@@ -631,6 +716,20 @@ int main()
             return p;
         };
         check(peak()==0,"silent mix at zero volume");
+        auto channelDifference=[&](float pan){
+            sound::Mixer probe;
+            sound::State source;
+            source.beamGain=1;
+            source.beamPan=pan;
+            probe.observe(source);
+            probe.render(pcm.data(),sound::rate,.8f);
+            double diff=0;
+            for(int j=0;j<sound::rate;++j)
+                diff+=double(pcm[2*j])*pcm[2*j]-double(pcm[2*j+1])*pcm[2*j+1];
+            return diff;
+        };
+        check(channelDifference(-.85f)>0 && channelDifference(.85f)<0,
+              "offline stereo energy follows the nearer side of the beam");
         state.doors=1;
         mix.observe(state);
         mix.render(pcm.data(),sound::rate,.82f);

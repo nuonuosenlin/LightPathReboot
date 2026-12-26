@@ -61,6 +61,7 @@ struct BeamSegment {
     bool inGlass=false;
     float divergence=0;
     bool selected=false;
+    bool totalReflection=false; // at the end of this internal segment
 };
 
 struct PointLight {
@@ -168,6 +169,7 @@ inline constexpr float mirrorFaceOffset = 0.0735f;
 struct DoorState {
     float opening = 0.0f;
     bool unlocked = false;
+    float travel() const { return opening*opening*(3.f-2.f*opening); }
 };
 
 inline constexpr glm::vec3 reactor{3.2f,1.44f,-61.7f};

@@ -92,30 +92,46 @@ vec3 street(vec2 p){
 
 uniform sampler2D blocks;
 struct Hit { float t; int kind; vec3 n; vec3 local; float seed; };
+// The freighter in lot (-6,-3) travels bow first down the clear x=-180 lane.
+// Wrap beyond the city fade. All views, including the water, use the same clock.
+float freighterZ(){return 920.-mod(972.+2.4*time,1840.);}
 Hit castCity(vec3 o,vec3 ray,float limit){
     Hit best=Hit(limit,0,vec3(0),vec3(0),0.);
     if(o.y>151. && ray.y>0.) return best;
     vec3 dir=mix(vec3(-1),vec3(1),greaterThanEqual(ray,vec3(0)));
     vec3 inv=dir/max(abs(ray),vec3(.000001));
+    float shipZ=freighterZ();
     vec2 cell=floor((o.xz-district)/pitch);
     vec2 edge=(district+(cell+.5+.5*dir.xz)*pitch-o.xz)*inv.xz;
     vec2 delta=pitch*abs(inv.xz);
     for(int k=0;k<42;k++){
         ivec2 index=ivec2(cell)+24;
         if(any(lessThan(index,ivec2(0))) || any(greaterThanEqual(index,ivec2(48)))) break;
+        // A hull straddling a cell edge is visible from both cells. Translate
+        // the ray into the original lot so deck and cabin details move with it.
+        vec3 localOrigin=o;
+        bool emptyLane=false;
+        if(index.x==18){
+            if(abs(shipZ-(cell.y*pitch+4.))>34.){
+                emptyLane=true;
+            }else{
+                index.y=21;
+                localOrigin.z-=shipZ+104.;
+            }
+        }
         index.x*=25;
-        int count=int(texelFetch(blocks,index,0).x);
+        int count=emptyLane?0:int(texelFetch(blocks,index,0).x);
         for(int j=0;j<count;j++){
             vec4 a=texelFetch(blocks,index+ivec2(1+2*j,0),0);
             vec4 b=texelFetch(blocks,index+ivec2(2+2*j,0),0);
-            vec3 first=(a.xyz-o)*inv, last=(b.xyz-o)*inv;
+            vec3 first=(a.xyz-localOrigin)*inv, last=(b.xyz-localOrigin)*inv;
             vec3 nearT=min(first,last),farT=max(first,last);
             float t=max(max(nearT.x,nearT.y),nearT.z);
             if(t<=.0001 || t>=min(best.t,min(farT.x,min(farT.y,farT.z)))) continue;
             best.t=t;
             best.kind=int(a.w);
             best.seed=b.w;
-            best.local=o+t*ray-a.xyz;
+            best.local=localOrigin+t*ray-a.xyz;
             best.n=-dir*(t==nearT.y?vec3(0,1,0):t==nearT.x?vec3(1,0,0):vec3(0,0,1));
         }
         float travel=min(edge.x,edge.y);
@@ -229,6 +245,14 @@ vec3 districtView(vec3 origin,vec3 d,vec3 sky){
     float swell=noise(q*vec2(.57,.092)+vec2(t*.48,-t*.11));
     float ripple=noise(q*vec2(1.82,.35)+vec2(-t*.87,t*.09));
     float chop=(swell-.5)*.59+(ripple-.5)*.41;
+    vec2 stern=q-vec2(-180.,freighterZ()+14.);
+    float wake=0.;
+    if(stern.y>0. && stern.y<110. && abs(stern.x)<40.){
+        float flank=abs(stern.x)-3.7-.29*stern.y;
+        float foam=exp(-.43*flank*flank)+.52*exp(-.043*stern.x*stern.x);
+        wake=foam*smoothstep(0.,4.,stern.y)*(1.-smoothstep(8.,110.,stern.y));
+        chop+=wake*(.16*sin(2.7*flank+t*2.)+.39*(ripple-.5));
+    }
     vec3 ref=normalize(vec3(d.x,-d.y+chop*.18,d.z+.041*(ripple-.5)));
     Hit reflection=castCity(p+vec3(0,.02,0),ref,760.);
     vec3 water=mix(vec3(.11,.16,.27),vec3(.008,.032,.085),night);
@@ -243,6 +267,7 @@ vec3 districtView(vec3 origin,vec3 d,vec3 sky){
     float stripe=length(ref.xz-normalize(sun.xz)*length(ref.xz));
     c+=(1.-night)*vec3(1.,.40,.14)*exp(-stripe*12.)*(.24+1.9*smoothstep(.08,.32,chop));
     c+=vec3(.037,.057,.071)*smoothstep(.18,.39,chop);
+    c+=wake*(.19+.81*ripple)*mix(vec3(.53,.55,.61),vec3(.048,.082,.13),night);
     float beam=length(normalize(lamp.xz)-normalize(d.xz));
     c+=pulse*vec3(.09,.94,1.12)*exp(-beam*92.)*smoothstep(.185,.32,-d.y)
          *(1.-smoothstep(.33,.58,-d.y))*smoothstep(-.15,.28,chop);
@@ -282,46 +307,89 @@ void main(){
 }
 )";
 
+constexpr char indirectPass[] = R"(#version 330 core
+in vec2 uv;
+out vec4 frag;
+uniform sampler2D hdr,depthTex;
+uniform mat4 inverseVP;
+vec3 world(vec2 st,float depth){
+    vec4 p=inverseVP*vec4(st*2.-1.,depth*2.-1.,1.);
+    return p.xyz/p.w;
+}
+void main(){
+    // Half-resolution UVs land between depth texels. Anchor the whole
+    // stencil to one full-resolution pixel so planar normals stay stable.
+    ivec2 size=textureSize(depthTex,0);
+    ivec2 cell=ivec2(uv*vec2(size));
+    float depth=texelFetch(depthTex,cell,0).r;
+    frag=vec4(0.);
+    if(depth>=.99999) return;
+    vec2 pixel=1./vec2(size);
+    vec2 origin=(vec2(cell)+.5)*pixel;
+    vec3 center=world(origin,depth);
+    vec2 ex=vec2(pixel.x,0),ey=vec2(0,pixel.y);
+    float l=texture(depthTex,origin-ex).r,r=texture(depthTex,origin+ex).r;
+    float d=texture(depthTex,origin-ey).r,u=texture(depthTex,origin+ey).r;
+    vec3 dx=cell.x>0 && (cell.x==size.x-1 || abs(l-depth)<abs(r-depth))?center-world(origin-ex,l):world(origin+ex,r)-center;
+    vec3 dy=cell.y>0 && (cell.y==size.y-1 || abs(d-depth)<abs(u-depth))?center-world(origin-ey,d):world(origin+ey,u)-center;
+    vec3 normal=cross(dx,dy);
+    normal*=inversesqrt(max(dot(normal,normal),1e-24));
+    float radius=clamp(.95/max(length(dx),.001),5.,105.);
+    float angle=fract(dot(mod(floor(gl_FragCoord.xy),8.),vec2(.75488,.56984)))*6.283185;
+    vec2 direction=vec2(cos(angle),sin(angle));
+    vec3 bounced=vec3(0.);
+    float occlusion=0.;
+    for(int i=0;i<14;++i){
+        float spread=(float(i)+.75)/14.;
+        vec2 st=origin+round(direction*(2.+radius*spread*spread))*pixel;
+        direction=mat2(-.73737,.67549,-.67549,-.73737)*direction;
+        if(any(lessThan(st,vec2(0))) || any(greaterThanEqual(st,vec2(1)))) continue;
+        float neighbor=texture(depthTex,st).r;
+        if(neighbor>=.99999) continue;
+        vec3 offset=world(st,neighbor)-center;
+        float dist=length(offset);
+        float facing=max(0.,dot(normal,offset)-.018)/max(dist,.025);
+        occlusion+=facing*(1.-smoothstep(.05,.50,dist));
+        float weight=facing*(1.-smoothstep(.22,1.08,dist));
+        bounced+=min(textureLod(hdr,st,0.).rgb,vec3(1.35))*weight;
+    }
+    frag=vec4(bounced*.048,min(.42,.137*occlusion));
+}
+)";
+
 constexpr char finalPass[] = R"(#version 330 core
 in vec2 uv;
 out vec4 frag;
-uniform sampler2D hdr;
-uniform sampler2D depthTex;
+uniform sampler2D hdr,depthTex,indirect;
 uniform bool aoOn;
 uniform mat4 inverseVP;
 uniform float night;
-vec3 reconstruct(vec2 st,float z){
-    vec4 q=inverseVP*vec4(st*2.-1.,z*2.-1.,1.);
-    return q.xyz/q.w;
+float viewDepth(float z){
+    return 1./(inverseVP[2].w*(z*2.-1.)+inverseVP[3].w);
 }
 void main(){
-    float depth=texture(depthTex,uv).r;
-    vec3 center=reconstruct(uv,depth);
-    vec3 dx=dFdx(center), dy=dFdy(center);
     vec3 c=textureLod(hdr,uv,0.).rgb;
-    vec2 pixel=1./vec2(textureSize(depthTex,0));
+    float depth=texture(depthTex,uv).r;
     if(aoOn && depth<.99999){
-        vec3 n=cross(dx,dy);
-        n*=inversesqrt(max(dot(n,n),1e-24));
-        float radius=clamp(.64/max(length(dx),.0001),5.,110.);
-        float angle=fract(dot(floor(gl_FragCoord.xy),vec2(.75488,.56984)))*6.283185;
-        vec2 dir=vec2(cos(angle),sin(angle));
-        float occlusion=0.;
-        vec3 bounce=vec3(0);
-        // World-space horizon weights and a short-range diffuse color bleed estimate.
-        for(int i=0;i<20;++i){
-            float f=(float(i)+.6)/20.;
-            vec2 st=uv+round(dir*(1.+radius*f*f))*pixel;
-            dir=mat2(-.73737,.67549,-.67549,-.73737)*dir;
-            if(any(lessThan(st,vec2(0))) || any(greaterThan(st,vec2(1)))) continue;
-            vec3 v=reconstruct(st,texture(depthTex,st).r)-center;
-            float dist=length(v);
-            float weight=max(0.,(dot(n,v)-.006)/max(.001,dist)-.055)*(1.-smoothstep(.04,.65,dist));
-            occlusion+=weight;
-            bounce+=weight*min(textureLod(hdr,st,2.).rgb,vec3(1.8));
+        // Bilateral upsampling rejects samples beyond the current edge.
+        ivec2 size=textureSize(indirect,0);
+        vec2 pos=uv*vec2(size)-.5;
+        ivec2 base=ivec2(floor(pos));
+        vec2 fraction=fract(pos);
+        float own=viewDepth(depth);
+        vec4 filtered=vec4(0.);
+        float total=0.;
+        for(int y=0;y<2;++y) for(int x=0;x<2;++x){
+            ivec2 tap=clamp(base+ivec2(x,y),ivec2(0),size-1);
+            vec2 st=(vec2(tap)+.5)/vec2(size);
+            float z=texture(depthTex,st).r;
+            float weight=(x==0?1.-fraction.x:fraction.x)*(y==0?1.-fraction.y:fraction.y);
+            weight*=1.-smoothstep(.035,.12+own*.013,abs(own-viewDepth(z)));
+            filtered+=texelFetch(indirect,tap,0)*weight;
+            total+=weight;
         }
-        c*=1.-min(.52,.125*occlusion);
-        c+=bounce*.020*sqrt(max(c,vec3(.015)));
+        filtered/=max(.22,total);
+        c=c*(1.-filtered.a)+filtered.rgb*sqrt(clamp(c,vec3(.009),vec3(.76)));
     }
     vec3 bloom=vec3(0);
     for(int i=2;i<=5;i++){
@@ -329,11 +397,22 @@ void main(){
         float peak=max(s.r,max(s.g,s.b));
         bloom+=s*smoothstep(.63,1.55,peak)/(1.+.24*peak);
     }
-    c=(c+.046*bloom)*mix(.945,1.02,night);
-    float highlight=max(c.r,max(c.g,c.b));
-    c*=1./(1.+.125*max(0.,highlight-1.4));
-    // ACES fit by Krzysztof Narkowicz (CC0).
-    c=clamp((c*(2.51*c+.03))/(c*(2.43*c+.59)+.14),0.,1.);
+    c=max(vec3(0.),(c+.031*bloom)*mix(.96,1.055,night));
+    // Keep dark surfaces legible without raising true black.
+    float peak=max(c.r,max(c.g,c.b));
+    c*=1.+.14*(1.-smoothstep(.012,.14,peak));
+    peak=max(c.r,max(c.g,c.b));
+    float chroma=(peak-min(c.r,min(c.g,c.b)))/max(peak,.0001);
+    // Compress the brightest channel first, preserving RGB ratios in the
+    // shoulder. Blend with the ACES fit for low-chroma surfaces.
+    vec3 ratio=c/max(.0001,peak);
+    float excess=max(0.,peak-.76);
+    c*=1./(1.+.225*excess);
+    vec3 film=(c*(2.51*c+.03))/(c*(2.43*c+.59)+.14);
+    float top=max(film.r,max(film.g,film.b));
+    float spectral=smoothstep(.48,.93,chroma)*smoothstep(.34,2.,peak);
+    c=mix(film,ratio*top,.48*spectral);
+    c=clamp(c,0.,1.);
     frag=vec4(pow(c,vec3(1./2.2)),1.);
 }
 )";

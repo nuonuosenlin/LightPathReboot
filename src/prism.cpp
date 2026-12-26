@@ -150,6 +150,7 @@ void route(Scene& s,Spectrum& stats,const Bench& b,vec3 q,vec3 ray,int nm,vec3 c
             s.criticalAngle=glm::degrees(std::asin(1/n));
         }
         if(glm::dot(out,out)<.5f){
+            s.beams.back().totalReflection=true;
             tir=true;
             p=next;
             d=glm::reflect(d,hit.normal);
@@ -226,6 +227,7 @@ void disperse(Scene& s,float yaw,const Bench& bench)
             vec3 out=prismNormal(face,yaw);
             vec3 transmitted=glm::refract(dir,-out,n);
             if(glm::dot(transmitted,transmitted)<.5f){
+                s.beams.back().totalReflection=true;
                 ++stats.internalReflections;
                 previous=face;
                 dir=glm::reflect(dir,out);
@@ -361,6 +363,12 @@ void lab::appendPrismRoom(Scene& s,const Setup& setup)
         trim({.893f*glm::sin(a),.968f,-41+.893f*glm::cos(a)},
              {.016f,.014f,i%5?.047f:.092f},i%5?porcelain:gold,.7f).yaw=a;
     }
+    for(int i=0;i<6;++i){
+        float angle=glm::radians(60.f*i);
+        vec3 p(.69f*glm::sin(angle),.963f,-41+.69f*glm::cos(angle));
+        round(p,.07f,.017f,alloy,Axis::Y);
+        round(p+vec3(0,.011f,0),.034f,.009f,dark,Axis::Y);
+    }
     auto& glass=trim(prismCenter,{1,.906f,1},{.27f,.74f,1},.2f);
     glass.mesh=Mesh::Prism;
     glass.yaw=yaw;
@@ -410,6 +418,14 @@ void lab::appendPrismRoom(Scene& s,const Setup& setup)
             trim(plate(side*.25f,-1.03f-i*.055f,0),{.022f,.025f,4.93f},alloy).yaw=bench.yaw;
     }
 
+    // Two guide rods and carriage end blocks below the spectral aperture.
+    for(float side:{-1.f,1.f}){
+        auto& rail=trim(plate(side*.17f,-.77f,0),{.048f,.052f,4.9f},alloy);
+        rail.yaw=bench.yaw;
+        for(float end:{-1.f,1.f})
+            trim(plate(side*.17f,-.77f,end*2.39f),{.10f,.13f,.16f},dark).yaw=bench.yaw;
+    }
+    trim(plate(.19f,-.77f,bench.offset),{.15f,.18f,.25f},gold).yaw=bench.yaw;
     // A solid wall intercepts the straight sightline from the slit to the sensor.
     box(barrierCenter,barrierSize,{.12f,.157f,.216f}).bevel=true;
     for(float side:{-1.f,1.f}){
@@ -463,6 +479,11 @@ void lab::appendPrismRoom(Scene& s,const Setup& setup)
     for(int j=0;j<32;++j){
         float a=glm::radians(j*11.25f);
         trim(g+rotated({0,-.463f,.82f},a),{.022f,.014f,.077f},porcelain,.49f).yaw=a;
+    }
+    for(int i=0;i<6;++i){
+        float angle=glm::radians(60.f*i);
+        vec3 p=g+rotated({0,-.452f,.68f},angle);
+        round(p,.06f,.017f,alloy,Axis::Y);
     }
     auto& turn=trim(g,{1,.93f,1},{.54f,.44f,.93f},.18f);
     turn.mesh=Mesh::Guide;
@@ -559,6 +580,10 @@ void lab::appendGreenBench(Scene& s,const Setup& setup,std::size_t detector)
         box(p-up*.97f,{1.46f,.94f,1.46f},dark,guide?Control::Green:Control::GreenPrism).mesh=Mesh::Cylinder;
         detail(p-up*.61f,{1.50f,.07f,1.50f},tint,0,2,Mesh::Cylinder);
         detail(p-up*.49f,{1.73f,.09f,1.73f},alloy,0,0,Mesh::Cylinder);
+        for(int j=0;j<12;++j){
+            float angle=glm::radians(30.f*j);
+            detail(p+rotated({0,-.91f,.72f},angle),{.047f,.39f,.058f},alloy,angle,0);
+        }
         auto& glass=detail(p,{1,.86f,1},tint,a,.18f,guide?Mesh::Guide:Mesh::Prism);
         glass.opacity=.28f;
         glass.roughness=.04f;

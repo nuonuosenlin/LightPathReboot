@@ -121,6 +121,7 @@ uniform float uMetalness;
 uniform sampler2DArray baseMap, normalMap, armMap, rawShadow;
 uniform sampler2D environment;
 uniform bool texturesOn, softShadows, probeOn;
+uniform float coreCharge;
 float metal;
 vec3 skyLight(vec3 dir,float lod){
     vec2 st=vec2(atan(dir.z,dir.x)/6.2831853,asin(clamp(dir.y,-1.,1.))/3.1415926)+.5;
@@ -151,6 +152,7 @@ uniform vec3 uSun;
 uniform int pathCount, splitPath, prismPath, corePath;
 uniform vec2 boots[2];
 uniform vec3 pathA[64], pathB[64], flux[64];
+uniform float fan[64];
 uniform vec4 uBases[24];
 uniform int uBaseCount;
 
@@ -324,10 +326,17 @@ void main()
             roughness+=.12*grainLine+.18*scratch;
             color*=1.+.11*grainLine+.26*scratch;
         }
-        if(structure && (paint || brushed || slab)){
+        vec3 edgeSlope=vec3(0.);
+        if(structure && (paint || brushed || slab || wall)){
             // Distance to the two edges of the current box face, in metres.
             vec3 room=objectSize*.5-abs(local)+abs(normal)*100.;
             float rim=max(0.,min(room.x,min(room.y,room.z)));
+            // Roll the shading normal over the last few millimetres of panel.
+            // Filter subpixel edges to avoid sparkling at a distance.
+            float radius=slab?.006:wall?.005:.003;
+            float footprint=max(.0001,fwidth(rim));
+            vec3 roll=1.-smoothstep(vec3(0.),vec3(radius+footprint),room);
+            edgeSlope=sign(local)*roll*(.55*radius/(radius+footprint));
             float lip=1.-smoothstep(.001,.009,rim);
             float grime=exp(-rim*29.)*(.5+.5*abs(variation));
             color*=1.-.21*grime;
@@ -339,7 +348,7 @@ void main()
                 roughness=mix(roughness,.28,worn);
             }else{
                 color*=1.-.23*lip;
-                roughness+=gallery?(core?.11:.30):spectrum?.07:0.;
+                if(slab) roughness+=gallery?(core?.11:.30):spectrum?.07:0.;
             }
         }
         if(paint || mat==POLYMER){
@@ -351,26 +360,41 @@ void main()
                 color*=1.+.085*oil;
             }
         }
+        if(mat==LAMINATE){
+            // Satin resin: broad wiping marks modulate gloss, not printed colour.
+            float wipe=texture(baseMap,vec3(st*vec2(.36,1.72)+offset,1.)).g;
+            roughness=.35+.16*(wipe-.24)+.09*fleck+.16*scratch;
+            color=mix(structure?finish.rgb:uColor,color,.46);
+        }
         if(mat==EPOXY || mat==LAMINATE) color*=1.-.42*scratch;
         if(mat==CLOTH) color+=vec3(.025,.035,.042)*pow(1.-max(0.,dot(normal,viewDir)),3.);
         roughness=clamp(roughness,.17,.96);
         vec2 slope=map.xy*(wall?.24:slab?.13:tread?.34:brushed?.045:.055)+spec.w*(fine.rg*2.-1.);
-        normal=normalize(normal+t*slope.x+b*slope.y);
+        if(mat==LAMINATE) slope*=.42;
+        normal=normalize(normal+edgeSlope+t*slope.x+b*slope.y);
     }
-    // Mip-filtered sky probe, modulated by window exposure and room bounce.
-    float exposure=clamp(.56-.052*vPosition.x,.14,.94);
-    if(vPosition.z < -8.14 && lab) exposure=.85;
-    if(gallery) exposure=core?.12:.035;
-    vec3 diffuseSky=skyLight(normalize(normal+vec3(-.68,.38,.06)),6.7);
+    // Low-frequency indoor irradiance and rough reflection, blended by room.
+    float analysis=1.-smoothstep(-21.4,-20.1,vPosition.z);
+    float darkroom=1.-smoothstep(-36.7,-34.7,vPosition.z);
+    float plant=1.-smoothstep(-54.4,-52.3,vPosition.z);
+    vec3 room=mix(vec3(.085,.083,.101),vec3(.125,.145,.165),analysis);
+    room=mix(room,vec3(.035,.046,.068),darkroom);
+    room=mix(room,mix(vec3(.055,.067,.085),vec3(.086,.125,.151),coreCharge),plant);
+    float exposure=clamp(.51-.067*(vPosition.x-(spectrum?3.:0.)),.12,.90)*(1.-.95*darkroom);
+    vec3 diffuseSky=skyLight(normalize(normal+vec3(-.56,.38,.11)),7.);
     vec3 reflection=reflect(-viewDir,normal);
     vec3 env=skyLight(reflection,1.5+roughness*5.8);
     float grazing=pow(1.-clamp(dot(normal,viewDir),0.,1.),5.);
     vec3 F0=mix(vec3(.04),color,metal);
     vec3 F=F0+(max(vec3(1.-roughness),F0)-F0)*grazing;
-    vec3 lighting=color*mix(vec3(.046,.052,.075),vec3(.088,.097,.135),
-                             normal.y*.5+.5)*(1.-.55*metal);
-    if(probeOn) lighting+=color*(1.-metal)*diffuseSky*exposure*.32;
-    if(probeOn) lighting+=env*F*exposure*(slab?.13:.58)*(.5+.45*max(0.,-reflection.x));
+    float orientation=.66+.34*(normal.y*.5+.5);
+    vec3 lighting=color*room*orientation*(1.-.58*metal);
+    if(probeOn){
+        lighting+=color*(1.-metal)*diffuseSky*exposure*.29;
+        vec3 interiorReflection=room*(.57+.65*max(reflection.y,0.));
+        vec3 roughReflection=mix(interiorReflection,env,exposure);
+        lighting+=roughReflection*F*(slab?.11:.56);
+    }
     lighting*=cavity;
     for (int i = 0; i < uLightCount; ++i) {
         vec3 delta = uLightPositions[i].xyz - vPosition;
@@ -381,7 +405,7 @@ void main()
         lighting += uLightColors[i].rgb * power * evaluateLight(normal, viewDir, lightDir, color, roughness);
     }
 
-    if(spectrum && !gallery) lighting+=color*vec3(.112,.148,.165);
+
     for (int i = 0; i < uSpotCount; ++i) {
         vec3 toSpot = uSpotPositions[i].xyz - vPosition;
         float distanceSquared = max(dot(toSpot, toSpot), 0.01);
@@ -414,7 +438,9 @@ void main()
             vec3 toEnd=vPosition-pathB[i];
             // A narrow direct hit and a broader spill on cloth and housings.
             float r2=dot(toEnd,toEnd);
-            float hit=gallery && !core && i>prismPath ? facing*2.25*exp(-r2*82.)
+            // The full fan deposits its narrow stripe in the volume pass.
+            // Keep only soft spill here, avoiding sparse dots on the slit.
+            float hit=fan[i]>.5 ? facing*.62*exp(-r2*82.)
                   : facing*(3.2*exp(-r2*710.)+.51*exp(-r2*47.));
             float spill=(1.-smoothstep(.0,.115,dot(toEnd,dir)))
                         *(1.-smoothstep(.0,.18,dot(pathA[i]-vPosition,dir)));
@@ -427,7 +453,7 @@ void main()
     }
     if(lab){
         float openSky=clamp(.55-.052*vPosition.x,0.,1.);
-        lighting+=color*(vec3(.085,.13,.36)*openSky*(.7-.3*normal.x)
+        lighting+=color*(vec3(.062,.094,.219)*openSky*(.7-.3*normal.x)
                        +vec3(.12,.045,.022)*max(-normal.y,0.));
         if(dot(normal,uSun)>0. && uSun.y>0.)
             lighting+=smoothstep(0.,.09,uSun.y)*vec3(6.4,2.32,.98)*shadowVisibility(3,normalize(vNormal))
@@ -495,7 +521,9 @@ void main()
     }
     vec3 displayColor = lighting;
     if((facade || rightPane) && uPlanar && uEye.z > -37.){
-        displayColor=rightPane ? texture(uRight,gl_FragCoord.xy/uViewportSize).rgb : texture(uWindow,gl_FragCoord.xy/uViewportSize).rgb;
+        vec2 st=gl_FragCoord.xy/uViewportSize;
+        float lod=clamp(roughness*9.,0.,2.1);
+        displayColor=rightPane?textureLod(uRight,st,lod).rgb:textureLod(uWindow,st,lod).rgb;
         float fresnel=.045+.68*pow(1.-clamp(abs(dot(normal,viewDir)),0.,1.),5.);
         opacity=fresnel+.027+.027*uNight;
         displayColor=mix(displayColor,lighting,.07);
@@ -596,7 +624,7 @@ GLuint makeProgram(const char* vertexSource, const char* fragmentSource)
 
 struct BeamInstance {
     glm::vec3 start, end, color;
-    float spread;
+    float spread, totalReflection;
 };
 
 struct Vertex {
@@ -793,6 +821,7 @@ struct Renderer::Lighting {
     float time = 0;
     float night = 0;
     float leftX = 0;
+    float coreCharge = 0;
     glm::vec3 sun{};
     int spotCount = 0, beamCount = 0, planeCount = 0;
     int lightCount = 0;
@@ -832,6 +861,8 @@ Renderer::~Renderer()
     glDeleteSamplers(1,&rawDepthSampler_);
     glDeleteTextures(1,&environment_);
     glDeleteTextures(1,&display_);
+    glDeleteTextures(1,&indirect_);
+    glDeleteProgram(indirectProgram_);
     glDeleteFramebuffers(1,&postFbo_);
     glDeleteProgram(aa_);
     glDeleteFramebuffers(1,&hdrFbo_);
@@ -926,6 +957,8 @@ void main(){
     glSamplerParameteri(rawDepthSampler_,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
     glGenFramebuffers(1,&postFbo_);
     glGenTextures(1,&display_);
+    glGenTextures(1,&indirect_);
+    indirectProgram_=makeProgram(dusk::fullscreen,dusk::indirectPass);
     glGenTextures(1,&environment_);
     glBindTexture(GL_TEXTURE_2D,environment_);
     glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA16F,512,256,0,GL_RGBA,GL_FLOAT,nullptr);
@@ -1063,6 +1096,7 @@ void main(){
     attribute(2,3,offsetof(BeamInstance,end));
     attribute(3,3,offsetof(BeamInstance,color));
     attribute(4,1,offsetof(BeamInstance,spread));
+    attribute(5,1,offsetof(BeamInstance,totalReflection));
     glBindVertexArray(0);
     glBindBuffer(GL_ARRAY_BUFFER,0);
 
@@ -1108,6 +1142,10 @@ void Renderer::resizeHDR(int width, int height)
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+    glBindTexture(GL_TEXTURE_2D,indirect_);
+    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA16F,(width+1)/2,(height+1)/2,0,GL_RGBA,GL_FLOAT,nullptr);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
     glBindTexture(GL_TEXTURE_2D,display_);
     glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,width,height,0,GL_RGBA,GL_UNSIGNED_BYTE,nullptr);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
@@ -1228,13 +1266,15 @@ void Renderer::draw(const Scene& scene, const glm::mat4& viewProjection,
     instances.reserve(scene.beams.size());
     for(const auto& beam:scene.beams){
         if(glm::distance(beam.start,beam.end)<.0001f) continue;
-        instances.push_back({beam.start,beam.end,beam.color,beam.selected?-2.f:beam.inGlass?-1.f:beam.divergence});
+        instances.push_back({beam.start,beam.end,beam.color,beam.selected?-2.f:beam.inGlass?-1.f:beam.divergence,
+                             beam.totalReflection?1.f:0.f});
     }
     lighting.beamCount=static_cast<int>(instances.size());
     glBindBuffer(GL_ARRAY_BUFFER,beamBuffer_);
     glBufferData(GL_ARRAY_BUFFER,instances.size()*sizeof(BeamInstance),instances.data(),GL_STREAM_DRAW);
     glBindBuffer(GL_ARRAY_BUFFER,0);
     lighting.time=time;
+    lighting.coreCharge=scene.charge;
     const float progress=scene.powerTime/lab::sunsetDuration;
     lighting.night=glm::smoothstep(0.f,1.f,progress);
     lighting.sun=glm::normalize(glm::vec3(-1,.172f-.33f*progress,-.47f));
@@ -1262,7 +1302,7 @@ void Renderer::draw(const Scene& scene, const glm::mat4& viewProjection,
         lighting.spotDirections[i] = {glm::normalize(spot.target - spot.source.position), glm::cos(spot.outerAngle)};
         lighting.spotColors[i] = {spot.source.color, glm::cos(spot.innerAngle)};
         lighting.spotRange[i] = spot.source.range;
-        drawShadowMap(scene, lighting.matrices[i], i);
+        if(fade>0.f) drawShadowMap(scene, lighting.matrices[i], i);
     }
     lighting.lightCount = static_cast<int>(std::min(scene.lights.size(), lighting.lightPositions.size()));
     for (int i = 0; i < lighting.lightCount; ++i) {
@@ -1270,25 +1310,33 @@ void Renderer::draw(const Scene& scene, const glm::mat4& viewProjection,
         lighting.lightColors[i] = {scene.lights[i].color, scene.lights[i].range};
     }
 
-    // Reuse the sky shader as a dynamic latitude-longitude lighting probe.
-    glBindFramebuffer(GL_FRAMEBUFFER,postFbo_);
-    glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,environment_,0);
-    glDisable(GL_DEPTH_TEST);
-    glDisable(GL_CULL_FACE);
-    glViewport(0,0,512,256);
-    glBindVertexArray(vertexArray_);
-    glUseProgram(sky_);
-    glUniform1f(glGetUniformLocation(sky_,"grid"),grid);
-    glUniform1i(glGetUniformLocation(sky_,"probe"),1);
-    glUniform1f(glGetUniformLocation(sky_,"night"),lighting.night);
-    glUniform1f(glGetUniformLocation(sky_,"time"),time);
-    glUniform3fv(glGetUniformLocation(sky_,"eye"),1,glm::value_ptr(eye));
-    glUniform3fv(glGetUniformLocation(sky_,"sun"),1,glm::value_ptr(lighting.sun));
-    glDrawArrays(GL_TRIANGLES,0,3);
-    glUniform1i(glGetUniformLocation(sky_,"probe"),0);
-    glBindTexture(GL_TEXTURE_2D,environment_);
-    glGenerateMipmap(GL_TEXTURE_2D);
-    glBindTexture(GL_TEXTURE_2D,0);
+    // Cache the low-frequency exterior probe while the real sky and waterfront animate each view.
+    if(probeTime_<0.f || time<probeTime_ || time-probeTime_>=.16f ||
+       glm::distance(eye,probeEye_)>2.5f || std::abs(lighting.night-probeNight_)>.018f ||
+       std::abs(grid-probeGrid_)>.045f){
+        probeEye_=eye;
+        probeTime_=time;
+        probeNight_=lighting.night;
+        probeGrid_=grid;
+        glBindFramebuffer(GL_FRAMEBUFFER,postFbo_);
+        glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,environment_,0);
+        glDisable(GL_DEPTH_TEST);
+        glDisable(GL_CULL_FACE);
+        glViewport(0,0,512,256);
+        glBindVertexArray(vertexArray_);
+        glUseProgram(sky_);
+        glUniform1f(glGetUniformLocation(sky_,"grid"),grid);
+        glUniform1i(glGetUniformLocation(sky_,"probe"),1);
+        glUniform1f(glGetUniformLocation(sky_,"night"),lighting.night);
+        glUniform1f(glGetUniformLocation(sky_,"time"),time);
+        glUniform3fv(glGetUniformLocation(sky_,"eye"),1,glm::value_ptr(eye));
+        glUniform3fv(glGetUniformLocation(sky_,"sun"),1,glm::value_ptr(lighting.sun));
+        glDrawArrays(GL_TRIANGLES,0,3);
+        glUniform1i(glGetUniformLocation(sky_,"probe"),0);
+        glBindTexture(GL_TEXTURE_2D,environment_);
+        glGenerateMipmap(GL_TEXTURE_2D);
+        glBindTexture(GL_TEXTURE_2D,0);
+    }
 
     MirrorFaces faces{};
     std::size_t mirrorCount = 0;
@@ -1328,7 +1376,7 @@ void Renderer::draw(const Scene& scene, const glm::mat4& viewProjection,
             auto transform=reflectionTransform(planes[i]);
             drawView(scene,lighting,viewProjection*transform,glm::vec3(transform*glm::vec4(eye,1)),
                      reflectionWidth_,reflectionHeight_,{},planes[i]-glm::vec4(0,0,0,.003f));
-            if(i==0){
+            {
                 glBindTexture(GL_TEXTURE_2D,target);
                 glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR_MIPMAP_LINEAR);
                 glGenerateMipmap(GL_TEXTURE_2D);
@@ -1347,10 +1395,26 @@ void Renderer::draw(const Scene& scene, const glm::mat4& viewProjection,
     glBindTexture(GL_TEXTURE_2D,hdr_);
     glGenerateMipmap(GL_TEXTURE_2D);
     glDisable(GL_DEPTH_TEST);
+    const auto inverseVP=glm::inverse(viewProjection);
+    glBindVertexArray(vertexArray_);
+    if(effects[1]){
+        glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,indirect_,0);
+        glViewport(0,0,(width+1)/2,(height+1)/2);
+        glUseProgram(indirectProgram_);
+        glUniform1i(glGetUniformLocation(indirectProgram_,"depthTex"),1);
+        glUniformMatrix4fv(glGetUniformLocation(indirectProgram_,"inverseVP"),1,GL_FALSE,glm::value_ptr(inverseVP));
+        glDrawArrays(GL_TRIANGLES,0,3);
+    }
+    glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,display_,0);
+    glViewport(0,0,width,height);
+    glActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_2D,indirect_);
+    glActiveTexture(GL_TEXTURE0);
     glUseProgram(finish_);
+    glUniform1i(glGetUniformLocation(finish_,"indirect"),2);
     glUniform1i(glGetUniformLocation(finish_,"aoOn"),effects[1]);
     glUniform1i(glGetUniformLocation(finish_,"depthTex"),1);
-    glUniformMatrix4fv(glGetUniformLocation(finish_,"inverseVP"),1,GL_FALSE,glm::value_ptr(glm::inverse(viewProjection)));
+    glUniformMatrix4fv(glGetUniformLocation(finish_,"inverseVP"),1,GL_FALSE,glm::value_ptr(inverseVP));
     glUniform1f(glGetUniformLocation(finish_,"night"),lighting.night);
     glBindVertexArray(vertexArray_);
     glDrawArrays(GL_TRIANGLES,0,3);
@@ -1406,6 +1470,7 @@ void Renderer::drawView(const Scene& scene, const Lighting& lighting, const glm:
         // Full-resolution rays drive volume rendering. Integrate indirect
         // surface lighting and dust on a coarser grid spanning the whole fan.
         std::array<glm::vec3,64> start{}, end{}, flux{};
+        std::array<float,64> fan{};
         int count=0,corePath=0;
         for(size_t index=0;index<scene.beams.size();++index){
             const auto& beam=scene.beams[index];
@@ -1416,10 +1481,12 @@ void Renderer::drawView(const Scene& scene, const Lighting& lighting, const glm:
             }else if(beam.nm && (beam.inGlass || (beam.nm-386)%14!=0)) continue;
             if(count>=int(start.size())) break;
             if(index<scene.coreStart) ++corePath;
+            fan[count]=beam.divergence>0.f?1.f:0.f;
             start[count]=beam.start;
             end[count]=beam.end;
             flux[count++]=beam.color*(beam.selected?.34f:beam.nm?.18f:1.f);
         }
+        if(program==boxProgram_) glUniform1fv(glGetUniformLocation(program,"fan[0]"),count,fan.data());
         glUniform1i(glGetUniformLocation(program,"corePath"),corePath);
         glUniform1i(glGetUniformLocation(program,"pathCount"),count);
         glUniform1i(glGetUniformLocation(program,"splitPath"),int(scene.spectrumStart));
@@ -1444,6 +1511,7 @@ void Renderer::drawView(const Scene& scene, const Lighting& lighting, const glm:
     glUniform1i(glGetUniformLocation(boxProgram_,"texturesOn"),effects[0]);
     glUniform1i(glGetUniformLocation(boxProgram_,"softShadows"),effects[2]);
     glUniform1i(glGetUniformLocation(boxProgram_,"probeOn"),effects[3]);
+    glUniform1f(glGetUniformLocation(boxProgram_,"coreCharge"),lighting.coreCharge);
     glActiveTexture(GL_TEXTURE13);
     glBindTexture(GL_TEXTURE_2D_ARRAY,micro_);
     const char* mapNames[]={"baseMap","normalMap","armMap"};

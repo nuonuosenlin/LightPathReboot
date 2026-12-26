@@ -156,8 +156,48 @@ void Hud::target(const Interface& ui,Control next){
         rect(x-2,y+20,4,4,ice);
     }
 }
+void Hud::hint(const Interface& ui,Control next){
+    if(ui.s.playerInBeam || ui.blocker || ui.open || ui.s.white() || ui.s.charge>=1)
+        next=Control::None;
+    if(ui.resetHints || next!=hintDevice){ hintDevice=next; hintLevel=0; }
+    if(next==Control::None) return;
+    if(ui.advanceHint) hintLevel=(hintLevel+1)%3;
+    // A second deliberate request reveals the calibrated setting.
+    Text clue,answer;
+    switch(next){
+    case Control::Mirror: clue=L"让法线平分入射光与反射光的夹角"; answer=L"镜面调到 -45°，松开左键"; break;
+    case Control::Relay: clue=L"观察白光能否照到二号镜的中心"; answer=L"一号镜调到 -45°"; break;
+    case Control::FilterMirror: clue=L"先让白光穿过滤片架，再选颜色"; answer=L"二号镜调到 135°"; break;
+    case Control::Filter: clue=L"保留红光，削弱蓝光和部分绿光"; answer=L"清空后装入 1 金黄和 3 玫红"; break;
+    case Control::Prism: case Control::GreenPrism:
+        clue=L"转动棱镜，直到红光和紫光都出射"; answer=L"分光棱镜调到 40°"; break;
+    case Control::Slit: case Control::GreenSlit:
+        clue=L"让狭缝中心落在 540 nm 的绿光上"; answer=L"分光角 40° 时，狭缝移到 0 mm"; break;
+    case Control::Guide: case Control::Green:
+        clue=L"先让光在玻璃内转弯，再瞄准接收器"; answer=L"狭缝居中后，导光偏角调到 0°"; break;
+    case Control::RedRelay: clue=L"让红光先绕过挡板，照向前镜"; answer=L"后镜调到 135°"; break;
+    case Control::Red: clue=L"将前镜上的红光反射至中央核心"; answer=L"前镜调到 -135°"; break;
+    case Control::Blue: clue=L"先让右侧光束命中核心，再滤光"; answer=L"蓝路镜面调到 -45°"; break;
+    case Control::BlueFilter: clue=L"叠加两片滤镜，分别削弱红光和绿光"; answer=L"清空后装入 2 青蓝和 4 紫罗兰"; break;
+    case Control::Console: clue=L"每次转移一格，让三路输出接近 100"; answer=L"红绿蓝各三格，绿光不足时微调狭缝"; break;
+    default: return;
+    }
+    if(!hintLevel){
+        float left=ui.tuning?24:w-239;
+        rect(left,ui.volume==8?72:110,215,32,base);
+        text(left+107,ui.volume==8?88:126,L"G    查看解谜提示",14,dim,.5f);
+        return;
+    }
+    float x=ui.tuning?24:w-356,y=ui.volume==8?72:110;
+    panel(x,y,332,77);
+    text(x+16,y+21,devices[int(next)],15,ice);
+    text(x+314,y+21,hintLevel==1?L"G   查看解法":L"G   收起",14,gold,1);
+    text(x+16,y+52,hintLevel==1?clue:answer,15,ink);
+}
+
 void Hud::task(const Interface& ui){
     auto& s=ui.s;
+    bool assist=ui.settings && ui.settings->assist;
     bool core=ui.room==Area::Core,prism=ui.room==Area::Prism,working=ui.active!=Control::None;
     int room=int(ui.room),id=std::max(1,room);
     Text goal;
@@ -184,7 +224,7 @@ void Hud::task(const Interface& ui){
     }else{
         const auto& g=s.green;
         next=!s.mix.r?(s.redRelay?Control::Red:Control::RedRelay):
-             !g.split()?Control::GreenPrism:!g.selected()?Control::GreenSlit:
+             !g.split()?Control::GreenPrism:g.selectedHits<6?Control::GreenSlit:
              g.receivedHits<6?Control::Green:!s.blueArrived?Control::Blue:
              !s.mix.b?Control::BlueFilter:Control::Console;
         goal=s.charge>=1?L"白光已锁定，正在重启":s.white()?L"保持白光稳定两秒":
@@ -204,15 +244,23 @@ void Hud::task(const Interface& ui){
         if(ui.active==Control::RedRelay) goal=L"后镜将红光反射到前镜";
         if(ui.active==Control::Red) goal=L"前镜将红光反射到核心";
     }
-    bool blocked=s.playerInBeam && !ui.open && s.charge<1;
+    if(ui.experiment){
+        if(core) goal=s.white()?L"白光稳定   ·   可继续调节":L"三路合光   ·   标称输出 100";
+        else if(prism) goal=L"出射 "+to_wstring(s.dispersed)+L" / 201     接收 "+to_wstring(s.receivedHits)+L" / 7";
+        else if(ui.room==Area::Filter) goal=s.filterReceiverActive?L"琥珀光匹配":s.filterSpot?L"已命中   ·   色彩未匹配":L"接收器未命中";
+        else if(room==0) goal=L"镜面  "+value(ui.optics[Control::Mirror])+(s.receiverActive?L"     已命中":L"     未命中");
+        else goal=L"实验室已连通，可自由通行";
+    }
+    bool blocked=s.playerInBeam && (!ui.open || ui.experiment) && s.charge<1;
     if(blocked) goal=working?L"身体挡光，按 E 退出后移开":L"身体挡光，向侧面移动一步";
     if(ui.blocker) goal=L"测试挡板已放置，按 F2 移除";
-    target(ui,next);
+    if(!ui.experiment){ hint(ui,next); target(ui,next); }
     float extra=core?99:prism?(s.guideEntered?115:86):room==0?36:0;
     panel(24,24,352,96+extra);
     text(43,51,L"0"+to_wstring(id),22,ice);
     text(84,51,rooms[room],20,ink);
-    for(int i=0;i<4;++i) rect(267+23*i,49,18,4,s.reboot>=1 || i<id-1?green:i==id-1?ice:line);
+    if(ui.experiment) text(354,51,L"实时读数",14,dim,1);
+    else for(int i=0;i<4;++i) rect(267+23*i,49,18,4,s.reboot>=1 || i<id-1?green:i==id-1?ice:line);
     text(43,91,goal,16,blocked?gold:ink);
     if(room==0){
         text(43,129,working?L"入射角 = 反射角   "+value(s.incidenceAngle):L"接收器对准度",14,dim);
@@ -225,6 +273,10 @@ void Hud::task(const Interface& ui){
             auto color=lab::spectralColor(380+400.f*i/155);
             rect(43+2*i,116,2.1f,7,{glm::sqrt(color),1});
         }
+        if(assist){
+            rect(166,111,3,16,ink);
+            text(176,112,L"540",12,ink);
+        }
         if(s.selectedMin) rect(41+(s.selectedMin+s.selectedMax-760)*.39f,112,4,15,ink);
         text(43,144,L"选光   "+band(s),15,s.selected()?green:dim);
         text(355,144,L"目标   540 nm",14,green,1);
@@ -233,7 +285,8 @@ void Hud::task(const Interface& ui){
             const wchar_t* names[]={L"分光",L"选光",L"导光",L"接收"};
             bool done[]={s.split(),s.selected(),s.guidedHits>=5,s.prismActive()};
             for(int i=0;i<4;++i){
-                rect(43+82*i,175,7,7,done[i]?green:line);
+                if(assist) text(41+82*i,178,done[i]?L"+":L"−",17,ink);
+                else rect(43+82*i,175,7,7,done[i]?green:line);
                 text(58+82*i,178,names[i],14,done[i]?green:dim);
             }
         }
@@ -245,14 +298,17 @@ void Hud::task(const Interface& ui){
             s.blueArrived?L"等待滤光":L"等待反射"};
         for(int i=0;i<3;++i){
             float y=125+i*29;
-            text(43,y,names[i],15,rgb[i]);
+            if(assist) text(43,y,Text(1,L"RGB"[i])+L" "+to_wstring(s.power[i]),15,ink);
+            else text(43,y,names[i],15,rgb[i]);
             for(int j=0;j<5;++j) rect(99+22*j,y-4,17,8,j<s.power[i]?rgb[i]:line);
             Text state=s.mix[i]>0?L"输出  "+to_wstring(int(std::round(s.mix[i]*100/.81f))):Text(status[i]);
             if(i==1 && ui.active==Control::GreenSlit) state=band(s.green);
-            text(355,y,state,15,s.mix[i]>0?rgb[i]:dim,1);
+            text(355,y,state,15,assist?ink:s.mix[i]>0?rgb[i]:dim,1);
         }
-        rect(43,204,312,3,line);
-        rect(43,204,s.charge*312,3,green);
+        if(!ui.experiment){
+            rect(43,204,312,3,line);
+            rect(43,204,s.charge*312,3,green);
+        }
     }
 }
 
@@ -265,7 +321,7 @@ void Hud::dial(const Interface& ui){
     panel(x,y,640,145);
     text(x+22,y+27,devices[int(c)],18,ink);
     text(x+320,y+27,value(v,mm),21,accent,.5f);
-    text(x+618,y+27,ui.snapped?L"刻度已吸附":L"滚轮微调   "+value(d.fine,mm),15,dim,1);
+    text(x+618,y+27,ui.precision?L"精调   1 / 8":ui.snapped?L"刻度已吸附":L"滚轮微调   "+value(d.fine,mm),15,dim,1);
     auto pos=[&](float n){return x+23+594*(n-d.low)/(d.high-d.low);};
     for(float a=std::ceil(d.low/d.tick)*d.tick;a<=d.high;a+=d.tick){
         bool major=std::abs(std::remainder(a,d.tick*(mm?5:2)))<.01f;
@@ -273,17 +329,37 @@ void Hud::dial(const Interface& ui){
     }
     rect(x+23,y+64,594,3,line);
     rect(x+23,y+64,pos(v)-x-23,3,accent);
+    if(std::abs(ui.target-v)>d.fine)
+        rect(pos(ui.target)-1,y+40,2,37,gold);
     rect(pos(v)-2,y+44,4,29,accent);
     text(x+22,y+84,to_wstring(int(d.low)),13,dim);
     text(x+618,y+84,to_wstring(int(d.high)),13,dim,1);
-    text(x+22,y+118,L"按住左键横拖",16,ink);
+    text(x+22,y+118,L"左键拖动   Shift 慢调",14,ink);
     key(x+176,y+118,L"X"); text(x+212,y+118,L"复位",16,dim);
     key(x+285,y+118,L"Tab"); text(x+337,y+118,L"按住看原视角",16,dim);
     key(x+508,y+118,L"E"); text(x+545,y+118,L"完成",16,accent);
 }
 void Hud::filters(const Interface& ui){
     bool blue=ui.room==Area::Core;
+    if(!ui.experiment) hint(ui,blue?Control::BlueFilter:Control::Filter);
     auto live=lab::transmission(ui.rack);
+    auto targetColor=blue?lab::transmission(lab::bluePair):lab::amberTarget;
+    // The reference mark and current transmittance share a linear scale.
+    panel(24,201,285,152);
+    text(42,224,L"分量透射率",16,ink);
+    bool assist=ui.settings && ui.settings->assist;
+    text(289,224,assist?L"实测 / 目标":L"竖线为目标",13,dim,1);
+    for(int i=0;i<3;++i){
+        float y=257+33*i;
+        text(43,y,Text(1,L"RGB"[i]),15,assist?ink:rgb[i]);
+        float span=assist?116:158;
+        rect(68,y-4,span,8,line);
+        rect(68,y-4,span*live[i],8,rgb[i]);
+        rect(67+span*targetColor[i],y-8,2,16,ink);
+        Text reading=to_wstring(int(std::round(100*live[i])))+L"%";
+        if(assist) reading+=L" / "+to_wstring(int(std::round(100*targetColor[i])))+L"%";
+        text(290,y,reading,assist?13:15,ink,1);
+    }
     bool hit=blue?ui.s.blueArrived:bool(ui.s.filterSpot);
     bool match=blue?ui.s.mix.b>0:ui.s.filterReceiverActive;
     float s=SpectrumPanel::scale(int(std::round(w*scale)),int(std::round(h*scale)))*.86f/scale;
@@ -292,7 +368,7 @@ void Hud::filters(const Interface& ui){
     text(x+267*s,y+23*s,L"透光率  "+to_wstring(int(std::round(100*(live.r+live.g+live.b)/3)))+L"%",13*s,dim,1);
     text(x+17*s,y+23*s,blue?L"蓝路滤片架":L"琥珀滤片架",17*s,ice);
     text(x+17*s,y+61*s,L"目标",13*s,dim);
-    rect(x+59*s,y+51*s,66*s,21*s,{blue?lab::transmission(lab::bluePair):lab::amberTarget,1});
+    rect(x+59*s,y+51*s,66*s,21*s,{targetColor,1});
     text(x+145*s,y+61*s,L"透射",13*s,dim);
     rect(x+188*s,y+51*s,78*s,21*s,{live,1});
     const wchar_t* names[]={L"金黄",L"青蓝",L"玫红",L"紫罗兰",L"烟灰"};
@@ -319,13 +395,15 @@ void Hud::manual(const Interface& ui){
     text(x+32,y+41,L"操作手册",25,ink);
     text(x+618,y+41,L"松开 F1 返回",15,ice,1);
     rect(x+32,y+75,586,1,line);
-    const wchar_t* keys[]={L"W A S D",L"E",L"鼠标",L"Tab",L"H",L"M   −   +",L"R"};
+    const wchar_t* keys[]={L"W A S D",L"E",L"鼠标",L"Tab",ui.experiment?L"F9   F10":L"H   G",L"M   −   +",L"R",L"P   F8   V"};
     const wchar_t* help[]={L"移动，左键控制视角，Esc 释放鼠标",L"靠近并瞄准设备，进入或结束调节",
-        L"横拖粗调，滚轮微调，X 复位当前设备",L"调节时看原视角，第三、四关可按住俯视",
-        L"显示或隐藏下一台设备的方向标记",L"静音或调节游戏音量",L"从本次启动的关卡重新开始"};
-    for(int i=0;i<7;++i){
-        key(x+32,y+105+i*37,keys[i]);
-        text(x+157,y+105+i*37,help[i],16,ink);
+        L"Shift 慢拖，滚轮或左右方向键微调，X 复位",L"调节时看原视角，第三、四关可按住俯视",
+        ui.experiment?L"F9 下一间，F10 切换两组独立参数":L"H 切换定位，G 依次查看提示、解法或收起",
+        L"静音或调节游戏音量",ui.experiment?L"重置两组实验参数":L"从本次启动的关卡重新开始",
+        L"P 暂停与选关，F8 自由实验，按住 V 净屏"};
+    for(int i=0;i<8;++i){
+        key(x+32,y+99+i*33,keys[i]);
+        text(x+157,y+99+i*33,help[i],16,ink);
     }
     const wchar_t* tips[]={L"琥珀色虚线是法线，入射角和反射角相等。",L"沿连廊的灯带走到另一端，从门洞进入分析室。",
         L"滤片会削弱光线。先对准两面镜子，再叠加滤片。",L"从玻璃射向空气时，入射角大于临界角才会全反射。",
@@ -334,17 +412,69 @@ void Hud::manual(const Interface& ui){
     text(x+32,y+398,tips[int(ui.room)],17,gold);
 }
 
+void Hud::pauseMenu(const Interface& ui){
+    const auto& p=*ui.settings;
+    rect(0,0,w,h,{.005,.016,.034,.69});
+    float x=(w-670)/2,y=(h-608)/2;
+    panel(x,y,670,608);
+    text(x+32,y+41,L"光路重启   /   暂停",24,ink);
+    text(x+638,y+41,ui.saveError?L"本地存档不可用":ui.experiment?L"自由实验":p.finished?L"已完成全部关卡":
+         L"自动存档   ·   第 "+to_wstring(p.unlocked)+L" 关",15,ui.saveError?gold:ice,1);
+    const wchar_t* labels[]={L"返回游戏",L"01    反射实验室",L"02    滤光分析室",L"03    光谱迷阵",
+                             L"04    核心能源室",L"画质预设",L"窗口分辨率",L"鼠标灵敏度",L"色觉辅助",L"音量"};
+    const wchar_t* quality[]={L"流畅",L"均衡",L"高画质"};
+    for(int i=0;i<10;++i){
+        float top=y+80+42*i+(i>=5?39:0);
+        bool active=ui.menu==i,stage=i>=1 && i<=4;
+        bool locked=stage && (ui.experiment || i>p.unlocked);
+        if(i==5){
+            rect(x+32,top-25,606,1,line);
+            text(x+32,top-7,L"显示与控制",14,ice);
+        }
+        if(active){
+            rect(x+25,top,620,39,{.066,.192,.255,1});
+            rect(x+25,top,3,39,ice);
+        }
+        Text status;
+        if(stage) status=ui.experiment?L"按 F8 返回闯关后选关":locked?L"未解锁":L"从入口开始";
+        if(i==5) status=quality[p.quality];
+        if(i==6) status=to_wstring(p.width())+L" × "+to_wstring(p.height());
+        if(i==7) status=to_wstring(25*p.sensitivity)+L"%";
+        if(i==8) status=p.assist?L"符号与数值":L"关闭";
+        if(i==9) status=p.muted?L"已静音":to_wstring(10*p.volume)+L"%";
+        if(active && i>=5) status=L"‹   "+status+L"   ›";
+        text(x+43,top+19,labels[i],17,locked?dim:ink);
+        text(x+626,top+19,status,15,active?ice:dim,1);
+    }
+    text(x+335,y+574,L"↑ ↓  选择       ← →  调整       Enter  确认       P / Esc  返回",15,dim,.5f);
+}
+
 void Hud::draw(int widthPx,int heightPx,const Interface& ui){
     vertices.clear();
     scale=std::min(widthPx/1060.f,heightPx/720.f);
     w=widthPx/scale; h=heightPx/scale;
-    if(ui.help) manual(ui);
+    if(ui.menu>=0) pauseMenu(ui);
+    else if(ui.help) manual(ui);
     else{
         if(!ui.tuning) task(ui);
         float x=w-239;
         rect(x,24,215,42,base);
         key(x+10,45,L"F1"); text(x+52,45,L"按住查阅",14,ink);
-        key(x+128,45,L"H"); text(x+161,45,ui.guide?L"定位开":L"定位关",13,ui.guide?ice:dim);
+        if(ui.experiment){
+            key(x+122,45,L"F8"); text(x+164,45,L"返回",14,ice);
+            float y=ui.tuning?93.f:ui.volume==8?72.f:110.f;
+            float left=ui.tuning?24.f:w-309;
+            panel(left,y,285,74);
+            text(left+17,y+22,L"自由实验",17,ink);
+            text(left+266,y+22,ui.bankB?L"B 组":L"A 组",17,ui.bankB?gold:green,1);
+            text(left+17,y+51,L"F9  下一间     F10  切换 A / B",15,dim);
+        }else{
+            key(x+128,45,L"H"); text(x+161,45,ui.guide?L"定位开":L"定位关",13,ui.guide?ice:dim);
+            if(!ui.tuning && !ui.overview && ui.active==Control::None && !ui.record){
+                rect(w-239,h-52,215,35,base);
+                text(w-132,h-35,L"P  设置    F8  实验    V  净屏",14,dim,.5f);
+            }
+        }
         if(ui.volume!=8){
             rect(w-171,72,147,32,base);
             text(w-98,88,ui.volume<0?L"音频不可用":ui.volume==0?L"M  已静音":L"音量  "+to_wstring(ui.volume*10)+L"%",14,dim,.5f);
@@ -375,6 +505,26 @@ void Hud::draw(int widthPx,int heightPx,const Interface& ui){
             rect(w/2-2,h/2-2,4,4,base);
             rect(w/2-1,h/2-1,2,2,aim?ice:ink);
         }
+    }
+    if(ui.menu<0 && !ui.help && !ui.experiment && ui.room==Area::Core && ui.s.white() && ui.s.charge<1){
+        float x=w*.5f-135;
+        panel(x,25,270,61);
+        text(w*.5f,47,L"白光稳定   "+to_wstring(int(ui.s.charge*100))+L"%",16,ink,.5f);
+        for(int i=0;i<3;++i){
+            rect(x+15,65+i*4,240,3,line);
+            rect(x+15,65+i*4,240*ui.s.charge,3,rgb[i]);
+        }
+    }
+    if(ui.menu<0 && !ui.help && ui.unlockTime>=0 && ui.unlockTime<2.6f){
+        float t=ui.unlockTime;
+        float fade=smoothstep(0.f,.18f,t)*(1.f-smoothstep(2.1f,2.6f,t));
+        float x=w*.5f-136,y=26+10*(1-fade);
+        float delay=ui.room==Area::Reflection?.85f:0.f;
+        float travel=smoothstep(0.f,1.f,(t-delay)*(delay>0?1.4f:1.6f));
+        rect(x,y,272,62,{.018,.065,.085,.94f*fade});
+        text(x+136,y+19,Text(rooms[int(ui.room)])+L"   ·   已解锁",16,{vec3(green),fade},.5f);
+        text(x+136,y+41,t<delay?L"接收器供电中":travel<1?L"舱门开启中":L"沿青色灯带前往下一关",14,{vec3(ink),fade},.5f);
+        rect(x+136*(1-travel),y+59,272*travel,3,{vec3(ice),fade});
     }
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_CULL_FACE);
