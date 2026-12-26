@@ -1,5 +1,7 @@
 # 光路重启
 
+[RC1 实现简介与代码入口](docs/IMPLEMENTATION.md)
+
 第一人称光学解谜原型，使用 C++17、OpenGL 3.3 Core、GLFW、GLAD 和 GLM。工程自带依赖源码，配置时无需下载。
 
 ## Windows RC1 · 存档和设置
